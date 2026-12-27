@@ -36,14 +36,12 @@ namespace TokenSpendWatcher
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TokenSpendWatcher", "settings.json");
 
         public bool Weekly { get; set; }
-        public double Opacity { get; set; }
         public int? X { get; set; }
         public int? Y { get; set; }
 
         public Preferences()
         {
             Weekly = true;
-            Opacity = 0.84;
         }
 
         public static Preferences Load()
@@ -74,7 +72,6 @@ namespace TokenSpendWatcher
     internal sealed class Overlay : Form
     {
         private static readonly Color Ink = Color.FromArgb(245, 248, 252);
-        private static readonly Color Divider = Color.FromArgb(140, 153, 170);
         private static readonly Color Cyan = Color.FromArgb(100, 224, 245);
         private static readonly Color Lime = Color.FromArgb(164, 242, 154);
         private static readonly Color Amber = Color.FromArgb(255, 202, 115);
@@ -91,15 +88,18 @@ namespace TokenSpendWatcher
         private readonly Font label = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         private readonly Font value = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         private readonly List<Part> parts = new List<Part>();
+        private readonly System.Windows.Forms.Timer closeTimer = new System.Windows.Forms.Timer { Interval = 5000 };
         private Point dragOffset;
+        private bool pressed;
+        private bool closePressed;
+        private bool closeVisible;
         private bool dragging;
         private bool busy;
         private bool readError;
         private double scale = 1;
         private Snapshot weekly;
         private Snapshot fiveHour;
-        private Color quotaColor = Lime;
-        private double used;
+
 
         public Overlay(UsageLog log)
         {
@@ -112,8 +112,8 @@ namespace TokenSpendWatcher
             ShowInTaskbar = false;
             TopMost = true;
             DoubleBuffered = true;
-            BackColor = Color.FromArgb(19, 24, 35);
-            Opacity = preferences.Opacity >= 0.45 && preferences.Opacity <= 1 ? preferences.Opacity : 0.84;
+            BackColor = Color.Black;
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             AccessibleName = "Codex token spend overlay";
 
             using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero)) scale = graphics.DpiX / 96.0;
@@ -125,34 +125,24 @@ namespace TokenSpendWatcher
             menu.Items.Add(weekItem);
             menu.Items.Add(fiveItem);
 
-            var opacity = new ToolStripMenuItem("Opacity");
-            foreach (int percent in new[] { 55, 70, 84, 100 })
-            {
-                var item = new ToolStripMenuItem(percent + "%", null, (sender, args) =>
-                {
-                    Opacity = preferences.Opacity = percent / 100.0;
-                    preferences.Save();
-                });
-                opacity.DropDownItems.Add(item);
-            }
-            menu.Items.Add(opacity);
-            menu.Items.Add(new ToolStripMenuItem("Reset position", null, (sender, args) =>
-            {
-                preferences.X = preferences.Y = null;
-                PositionOverlay();
-                preferences.Save();
-            }));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Exit", null, (sender, args) => Close()));
             menu.Opening += (sender, args) =>
             {
                 weekItem.Checked = preferences.Weekly;
                 fiveItem.Checked = !preferences.Weekly;
-                foreach (ToolStripMenuItem item in opacity.DropDownItems)
-                    item.Checked = item.Text == Math.Round(Opacity * 100) + "%";
             };
             ContextMenuStrip = menu;
 
+            closeTimer.Tick += (sender, args) =>
+            {
+                closeTimer.Stop();
+                if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position) && !pressed)
+                {
+                    closeVisible = false;
+                    Invalidate(CloseBounds);
+                }
+            };
             timer.Tick += async (sender, args) => await RefreshUsage();
             Shown += async (sender, args) => { timer.Start(); await RefreshUsage(); };
         }
@@ -227,29 +217,26 @@ namespace TokenSpendWatcher
             var now = DateTimeOffset.UtcNow;
             Quota quota = current == null ? null : current.Quota;
             bool live = quota != null && quota.Reset > now;
-            used = live ? quota.Used : 0;
-            quotaColor = used >= 90 ? Rose : used >= 70 ? Amber : Lime;
+            double used = live ? quota.Used : 0;
+            Color quotaColor = !live ? Ink : used >= 90 ? Rose : used >= 70 ? Color.FromArgb(255, 221, 80) : Lime;
             string missing = "\u2014";
-            string countdown = live ? Countdown(quota.Reset - now) : quota == null ? missing : "pending";
+            string countdown = live ? Countdown(quota.Reset - now) : quota == null ? missing : "PENDING";
 
             parts.Clear();
-            Add(preferences.Weekly ? "7D" : "5H", Ink, true);
-            Add("  ", Ink);
+            Add(preferences.Weekly ? "[7d]" : "[5h]", Ink, true);
+            Add("   ", Ink);
             Add(live ? Compact(current.Tokens) : missing, Cyan, true);
-            Add(" tok", Ink);
-            Add("  \u00b7  ", Divider);
+            Add(" TOK (", Ink);
             Add(live ? quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%" : missing, quotaColor, true);
-            Add("  \u00b7  ", Divider);
-            Add("Reset ", Ink);
+            Add(")   RESET IN ", Ink);
             Add(countdown, Violet, true);
-            Add("  |  ", Divider);
-            Add("Sol ", Ink);
+            Add("   SOL LEFT ", Ink);
             Add(Prompts(live ? current.Sol : null), Amber, true);
-            Add("  Astra ", Ink);
+            Add("   ASTRA LEFT ", Ink);
             Add(Prompts(live ? current.Astra : null), Violet, true);
 
             AccessibleDescription = String.Concat(parts.ConvertAll(part => part.Text));
-            int width = Pixels(16);
+            int width = Pixels(34);
             foreach (Part part in parts)
             {
                 part.Width = TextRenderer.MeasureText(part.Text, part.Font, Size.Empty, TextFlags).Width;
@@ -278,7 +265,7 @@ namespace TokenSpendWatcher
                 if (!current.Sol.HasValue || !current.Astra.HasValue)
                     detail += "\n\u2014 means this window has insufficient history for that model.";
             }
-            detail += "\nDrag to move. Right-click for window, opacity, and exit.";
+            detail += "\nDrag to move. Click to switch windows. Click the X to exit.";
             if (tooltip.GetToolTip(this) != detail) tooltip.SetToolTip(this, detail);
             Invalidate();
         }
@@ -288,39 +275,65 @@ namespace TokenSpendWatcher
             parts.Add(new Part { Text = text, Color = color, Font = bold ? value : label });
         }
 
+        private Rectangle CloseBounds
+        {
+            get { return new Rectangle(ClientSize.Width - Pixels(23), 0, Pixels(23), ClientSize.Height); }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
             int left = Pixels(8);
-            int track = Pixels(2);
             foreach (Part part in parts)
             {
-                var bounds = new Rectangle(left, 0, part.Width, ClientSize.Height - track);
+                var bounds = new Rectangle(left, 0, part.Width, ClientSize.Height);
                 TextRenderer.DrawText(e.Graphics, part.Text, part.Font, bounds, part.Color, TextFlags);
                 left += part.Width;
             }
+            if (closeVisible)
+                TextRenderer.DrawText(e.Graphics, "\u00d7", value, CloseBounds, Ink, TextFlags | TextFormatFlags.HorizontalCenter);
+        }
 
-            int barY = ClientSize.Height - track;
-            using (var brush = new SolidBrush(Color.FromArgb(53, 65, 81)))
-                e.Graphics.FillRectangle(brush, 0, barY, ClientSize.Width, track);
-            if (used > 0)
-                using (var brush = new SolidBrush(quotaColor))
-                    e.Graphics.FillRectangle(brush, 0, barY, Math.Max(1, (int)Math.Round(ClientSize.Width * used / 100)), track);
+        private void RevealClose()
+        {
+            closeTimer.Stop();
+            if (closeVisible) return;
+            closeVisible = true;
+            Invalidate(CloseBounds);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            RevealClose();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            closeTimer.Stop();
+            closeTimer.Start();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            RevealClose();
             if (e.Button != MouseButtons.Left) return;
             dragOffset = e.Location;
-            dragging = true;
+            pressed = true;
+            closePressed = CloseBounds.Contains(e.Location);
             Capture = true;
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (!dragging) return;
+            if (!pressed || closePressed) return;
+            Size slop = SystemInformation.DragSize;
+            if (!dragging && Math.Abs(e.X - dragOffset.X) * 2 < slop.Width &&
+                Math.Abs(e.Y - dragOffset.Y) * 2 < slop.Height) return;
+            dragging = true;
             Point cursor = Cursor.Position;
             Location = new Point(cursor.X - dragOffset.X, cursor.Y - dragOffset.Y);
         }
@@ -328,19 +341,39 @@ namespace TokenSpendWatcher
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button != MouseButtons.Left || !dragging) return;
-            dragging = false;
+            if (e.Button != MouseButtons.Left || !pressed) return;
+            bool moved = dragging;
+            bool close = closePressed;
+            pressed = dragging = closePressed = false;
             Capture = false;
-            KeepOnScreen();
-            preferences.X = Left;
-            preferences.Y = Top;
-            preferences.Save();
+            if (moved)
+            {
+                KeepOnScreen();
+                preferences.X = Left;
+                preferences.Y = Top;
+                preferences.Save();
+            }
+            else if (close && CloseBounds.Contains(e.Location))
+            {
+                Close();
+                return;
+            }
+            else if (!close && ClientRectangle.Contains(e.Location))
+            {
+                SetWindow(!preferences.Weekly);
+            }
+            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position))
+            {
+                closeTimer.Stop();
+                closeTimer.Start();
+            }
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (!Capture) dragging = false;
+            if (Capture) return;
+            pressed = dragging = closePressed = false;
         }
 
         protected override void Dispose(bool disposing)
@@ -348,6 +381,7 @@ namespace TokenSpendWatcher
             if (disposing)
             {
                 timer.Dispose();
+                closeTimer.Dispose();
                 tooltip.Dispose();
                 menu.Dispose();
                 label.Dispose();
@@ -379,7 +413,7 @@ namespace TokenSpendWatcher
 
         private static string Prompts(long? count)
         {
-            return count.HasValue ? (count.Value == 0 ? "0" : "~" + Compact(count.Value)) : "\u2014";
+            return count.HasValue ? (count.Value == 0 ? "0P" : "~" + Compact(count.Value) + "P") : "\u2014";
         }
 
         private sealed class Part

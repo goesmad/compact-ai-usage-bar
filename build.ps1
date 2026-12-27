@@ -10,6 +10,6 @@ $output = Join-Path $root 'bin'
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 $exe = Join-Path $output 'TokenSpendWatcher.exe'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.cs' | ForEach-Object FullName)
-& $compiler /nologo /target:winexe /optimize+ /win32manifest:"$root\app.manifest" /out:"$exe" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll @sources
+& $compiler /nologo /target:winexe /optimize+ /win32icon:"$root\assets\gm.ico" /win32manifest:"$root\app.manifest" /out:"$exe" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll @sources
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 Get-Item -LiteralPath $exe
