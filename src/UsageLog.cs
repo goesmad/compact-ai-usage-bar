@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace TokenSpendWatcher
@@ -19,7 +20,7 @@ namespace TokenSpendWatcher
         public DateTimeOffset At;
         public long Ordinal;
         public long Tokens;
-        public int Family;
+        public string Model;
         public long CompletedTokens;
         public Quota Weekly;
         public Quota FiveHour;
@@ -30,8 +31,14 @@ namespace TokenSpendWatcher
         public DateTimeOffset Now;
         public Quota Quota;
         public long Tokens;
-        public long? Sol;
-        public long? Astra;
+        public PromptEstimate Sol;
+        public PromptEstimate Astra;
+    }
+
+    internal sealed class PromptEstimate
+    {
+        public string Model;
+        public long Count;
     }
 
     // One point of use is the smallest change commonly reported in these logs.
@@ -40,19 +47,23 @@ namespace TokenSpendWatcher
         public double Points;
         public double Tokens;
 
-        public long? Estimate(double remaining, double averagePrompt)
+        public double PromptTokens;
+        public int Prompts;
+        public DateTimeOffset LastPrompt;
+
+        public long? Estimate(double remaining)
         {
+            if (Prompts == 0) return null;
             if (remaining <= 0) return 0;
-            if (Points < 1 || Tokens <= 0 || averagePrompt <= 0) return null;
-            return (long)Math.Min(999999999, Math.Floor(remaining * Tokens / Points / averagePrompt));
+            if (Points < 1 || Tokens <= 0) return null;
+            return (long)Math.Min(999999999, Math.Floor(remaining * Tokens * Prompts / (Points * PromptTokens)));
         }
     }
 
     internal sealed class UsageLog
     {
-        public const int Sol = 1;
-        public const int Astra = 2;
-        private const int Mixed = -1;
+        private static readonly Regex PromptModel = new Regex(@"^gpt-([0-9]+(?:\.[0-9]+)*)-(sol|astra)(?:-|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private readonly string directory;
         private readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>(StringComparer.OrdinalIgnoreCase);
         private List<Activity> activity = new List<Activity>();
@@ -98,7 +109,7 @@ namespace TokenSpendWatcher
                 activity = sessions.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                     .SelectMany(pair => pair.Value.Rows)
                     .GroupBy(row => new { row.At, row.Ordinal, row.Tokens, row.CompletedTokens,
-                        row.Family, WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
+                        row.Model, WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
                         FiveHourReset = row.FiveHour == null ? 0 : row.FiveHour.Reset.UtcTicks,
                         WeeklyUsed = row.Weekly == null ? -1 : row.Weekly.Used,
                         FiveHourUsed = row.FiveHour == null ? -1 : row.FiveHour.Used })
@@ -111,37 +122,38 @@ namespace TokenSpendWatcher
         {
             int minutes = weekly ? 10080 : 300;
             var cutoff = now.AddDays(-28);
-            var calibration = new[] { new Calibration(), new Calibration(), new Calibration() };
-            var promptTokens = new double[3];
-            var promptCount = new int[3];
+            var calibration = new Dictionary<string, Calibration>(StringComparer.Ordinal);
             Quota latest = null;
-            int intervalFamily = 0;
+            string intervalModel = null;
             double intervalTokens = 0;
 
             foreach (Activity row in activity)
             {
                 if (row.At < cutoff || row.At > now) continue;
-                if (row.CompletedTokens > 0 && row.Family > 0)
+                if (row.CompletedTokens > 0 && row.Model != null)
                 {
-                    promptTokens[row.Family] += row.CompletedTokens;
-                    promptCount[row.Family]++;
+                    var model = GetCalibration(calibration, row.Model);
+                    model.PromptTokens += row.CompletedTokens;
+                    model.Prompts++;
+                    model.LastPrompt = row.At;
                 }
                 if (row.Tokens > 0)
                 {
-                    int family = row.Family > 0 ? row.Family : Mixed;
-                    intervalFamily = intervalFamily == 0 || intervalFamily == family ? family : Mixed;
+                    if (intervalTokens == 0) intervalModel = row.Model;
+                    else if (intervalModel != row.Model) intervalModel = null;
                     intervalTokens += row.Tokens;
                 }
 
                 Quota next = weekly ? row.Weekly : row.FiveHour;
                 if (next == null) continue;
-                if (latest != null && latest.Reset == next.Reset && next.Used >= latest.Used && intervalFamily > 0)
+                if (latest != null && latest.Reset == next.Reset && next.Used >= latest.Used && intervalModel != null)
                 {
-                    calibration[intervalFamily].Points += next.Used - latest.Used;
-                    calibration[intervalFamily].Tokens += intervalTokens;
+                    var model = GetCalibration(calibration, intervalModel);
+                    model.Points += next.Used - latest.Used;
+                    model.Tokens += intervalTokens;
                 }
                 latest = next;
-                intervalFamily = 0;
+                intervalModel = null;
                 intervalTokens = 0;
             }
 
@@ -151,9 +163,28 @@ namespace TokenSpendWatcher
             DateTimeOffset start = latest.Reset.AddMinutes(-minutes);
             snapshot.Tokens = activity.Where(row => row.At >= start && row.At <= now).Sum(row => row.Tokens);
             double remaining = 100 - latest.Used;
-            snapshot.Sol = calibration[Sol].Estimate(remaining, promptCount[Sol] == 0 ? 0 : promptTokens[Sol] / promptCount[Sol]);
-            snapshot.Astra = calibration[Astra].Estimate(remaining, promptCount[Astra] == 0 ? 0 : promptTokens[Astra] / promptCount[Astra]);
+            foreach (var model in calibration.OrderByDescending(pair => pair.Value.LastPrompt))
+            {
+                var estimate = model.Value.Estimate(remaining);
+                if (!estimate.HasValue) continue;
+                if (snapshot.Sol == null && model.Key.StartsWith("SOL-", StringComparison.Ordinal))
+                    snapshot.Sol = new PromptEstimate { Model = model.Key, Count = estimate.Value };
+                if (snapshot.Astra == null && model.Key.StartsWith("ASTRA-", StringComparison.Ordinal))
+                    snapshot.Astra = new PromptEstimate { Model = model.Key, Count = estimate.Value };
+                if (snapshot.Sol != null && snapshot.Astra != null) break;
+            }
             return snapshot;
+        }
+
+        private static Calibration GetCalibration(Dictionary<string, Calibration> calibration, string model)
+        {
+            Calibration result;
+            if (!calibration.TryGetValue(model, out result))
+            {
+                result = new Calibration();
+                calibration.Add(model, result);
+            }
+            return result;
         }
 
         private sealed class Session
@@ -168,7 +199,7 @@ namespace TokenSpendWatcher
             private long total;
             private long turnTokens;
             private string turn;
-            private int family;
+            private string model;
             private DateTime modified;
 
             public bool Read(FileInfo file)
@@ -181,7 +212,7 @@ namespace TokenSpendWatcher
                         Rows.Clear();
                         offset = total = turnTokens = 0;
                         turn = null;
-                        family = 0;
+                        model = null;
                         line.SetLength(0);
                         oversized = false;
                     }
@@ -241,9 +272,8 @@ namespace TokenSpendWatcher
                 {
                     if (turn != turnId) turnTokens = 0;
                     turn = turnId;
-                    string model = StringValue(payload, "model") ?? "";
-                    string[] modelParts = model.ToLowerInvariant().Split('-', '_', '.');
-                    family = modelParts.Contains("sol") ? Sol : modelParts.Contains("astra") ? Astra : 0;
+                    var match = PromptModel.Match(StringValue(payload, "model") ?? "");
+                    model = match.Success ? match.Groups[2].Value.ToUpperInvariant() + "-" + match.Groups[1].Value : null;
                     return;
                 }
                 if (rootType != "event_msg") return;
@@ -251,7 +281,7 @@ namespace TokenSpendWatcher
                 {
                     turn = turnId;
                     turnTokens = 0;
-                    family = 0;
+                    model = null;
                     return;
                 }
 
@@ -261,10 +291,10 @@ namespace TokenSpendWatcher
 
                 if (eventType == "task_complete" || eventType == "turn_complete")
                 {
-                    if (turnTokens > 0 && family > 0 && (turn == turnId || turnId == null))
-                        Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Family = family, CompletedTokens = turnTokens });
+                    if (turnTokens > 0 && model != null && (turn == turnId || turnId == null))
+                        Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Model = model, CompletedTokens = turnTokens });
                     turn = null;
-                    family = 0;
+                    model = null;
                     turnTokens = 0;
                     return;
                 }
@@ -306,7 +336,7 @@ namespace TokenSpendWatcher
 
                 if (delta > 0 || weekly != null || fiveHour != null)
                     Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Tokens = delta,
-                        Family = family, Weekly = weekly, FiveHour = fiveHour });
+                        Model = model, Weekly = weekly, FiveHour = fiveHour });
             }
 
             private static Quota ReadQuota(Dictionary<string, object> window)

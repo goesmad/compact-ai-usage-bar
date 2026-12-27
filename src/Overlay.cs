@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -71,12 +73,12 @@ namespace TokenSpendWatcher
 
     internal sealed class Overlay : Form
     {
-        private static readonly Color Ink = Color.FromArgb(245, 248, 252);
-        private static readonly Color Cyan = Color.FromArgb(100, 224, 245);
-        private static readonly Color Lime = Color.FromArgb(164, 242, 154);
-        private static readonly Color Amber = Color.FromArgb(255, 202, 115);
-        private static readonly Color Rose = Color.FromArgb(255, 131, 146);
-        private static readonly Color Violet = Color.FromArgb(201, 168, 255);
+        private static readonly Color Ink = Color.FromArgb(248, 249, 250);
+        private static readonly Color Cyan = Color.FromArgb(36, 200, 255);
+        private static readonly Color Lime = Color.FromArgb(74, 255, 112);
+        private static readonly Color Amber = Color.FromArgb(255, 189, 47);
+        private static readonly Color Rose = Color.FromArgb(255, 70, 91);
+        private static readonly Color Violet = Color.FromArgb(201, 124, 255);
         private const string CloseText = "[X]";
         private const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
@@ -89,7 +91,8 @@ namespace TokenSpendWatcher
         private readonly Font label = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         private readonly Font value = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         private readonly List<Part> parts = new List<Part>();
-        private readonly System.Windows.Forms.Timer closeTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+        private readonly System.Windows.Forms.Timer closeTimer = new System.Windows.Forms.Timer { Interval = 20 };
+        private readonly Stopwatch mouseAway = new Stopwatch();
         private Point dragOffset;
         private bool pressed;
         private bool closePressed;
@@ -98,6 +101,7 @@ namespace TokenSpendWatcher
         private bool busy;
         private bool readError;
         private double scale = 1;
+        private int bodyWidth;
         private int closeWidth;
         private Snapshot weekly;
         private Snapshot fiveHour;
@@ -111,7 +115,7 @@ namespace TokenSpendWatcher
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            ShowInTaskbar = false;
+            ShowInTaskbar = true;
             TopMost = true;
             DoubleBuffered = true;
             BackColor = Color.Black;
@@ -140,30 +144,17 @@ namespace TokenSpendWatcher
             };
             ContextMenuStrip = menu;
 
-            closeTimer.Tick += (sender, args) =>
-            {
-                closeTimer.Stop();
-                if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position) && !pressed)
-                {
-                    closeVisible = false;
-                    Invalidate(CloseBounds);
-                }
-            };
+            closeTimer.Tick += (sender, args) => CheckCloseVisibility();
             timer.Tick += async (sender, args) => await RefreshUsage();
-            Shown += async (sender, args) => { timer.Start(); await RefreshUsage(); };
+            Shown += async (sender, args) =>
+            {
+                KeepOnScreen();
+                timer.Start();
+                await RefreshUsage();
+            };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var parameters = base.CreateParams;
-                parameters.ExStyle |= 0x80 | 0x08000000; // Tool window, no activation.
-                return parameters;
-            }
-        }
 
         private async Task RefreshUsage()
         {
@@ -186,7 +177,11 @@ namespace TokenSpendWatcher
             catch (UnauthorizedAccessException) { readError = true; }
             finally { busy = false; }
 
-            if (!IsDisposed) RenderSnapshot();
+            if (!IsDisposed)
+            {
+                RenderSnapshot();
+                if (!pressed && WindowState == FormWindowState.Normal) KeepOnScreen();
+            }
         }
 
         private void SetWindow(bool weeklyWindow)
@@ -198,7 +193,7 @@ namespace TokenSpendWatcher
 
         private void PositionOverlay()
         {
-            var area = Screen.PrimaryScreen.Bounds;
+            var area = Screen.PrimaryScreen.WorkingArea;
             Location = preferences.X.HasValue && preferences.Y.HasValue
                 ? new Point(preferences.X.Value, preferences.Y.Value)
                 : new Point(area.Right - Width - Pixels(14), area.Top + Pixels(12));
@@ -207,7 +202,7 @@ namespace TokenSpendWatcher
 
         private void KeepOnScreen(bool snap = false)
         {
-            var area = Screen.FromRectangle(Bounds).Bounds;
+            var area = Screen.FromRectangle(Bounds).WorkingArea;
             int distance = snap ? Pixels(12) : 0;
             Location = new Point(EdgePosition(Left, area.Left, area.Right - Width, distance),
                 EdgePosition(Top, area.Top, area.Bottom - Height, distance));
@@ -237,41 +232,32 @@ namespace TokenSpendWatcher
             string countdown = live ? Countdown(quota.Reset - now) : quota == null ? missing : "PENDING";
 
             parts.Clear();
-            Add(preferences.Weekly ? "[7d]" : "[5h]", Ink, true);
-            Add(" ", Ink, true);
+            Add(preferences.Weekly ? "7D" : "5H", Ink, true);
+            Add(" / ", Ink);
             Add(live ? Compact(current.Tokens) : missing, Cyan, true);
-            Add(" TOK ", Ink);
+            Add(" TOKENS SPENT ", Ink);
             Add("(" + (live ? quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%" : missing) + ")", quotaColor, true);
-            Add(" RESET IN ", Ink);
+            Add(" RESETS IN ", Ink);
             Add(countdown, Violet, true);
-            Add(" SOL LEFT ", Ink);
-            Add(Prompts(live ? current.Sol : null), Amber, true);
-            Add(" ASTRA LEFT ", Ink);
-            Add(Prompts(live ? current.Astra : null), Cyan, true);
+            if (live && (current.Sol != null || current.Astra != null))
+            {
+                Add(" / EST. PROMPTS LEFT: ", Ink);
+                if (current.Sol != null) AddEstimate(current.Sol, Amber);
+                if (current.Sol != null && current.Astra != null) Add(" / ", Ink);
+                if (current.Astra != null) AddEstimate(current.Astra, Cyan);
+            }
 
             AccessibleDescription = String.Concat(parts.ConvertAll(part => part.Text));
-            int width = Pixels(3) + closeWidth;
+            bodyWidth = Pixels(6);
             using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
             {
                 foreach (Part part in parts)
                 {
                     part.Width = TextRenderer.MeasureText(graphics, part.Text, part.Font, Size.Empty, TextFlags).Width;
-                    width += part.Width;
+                    bodyWidth += part.Width;
                 }
             }
-            var size = new Size(width, Pixels(19));
-            if (ClientSize != size)
-            {
-                bool wasVisible = Visible;
-                int right = Right;
-                bool atRightEdge = wasVisible && right == Screen.FromRectangle(Bounds).Bounds.Right;
-                ClientSize = size;
-                if (wasVisible && !dragging)
-                {
-                    if (!preferences.X.HasValue || atRightEdge) Left = right - Width;
-                    KeepOnScreen();
-                }
-            }
+            ResizeStrip();
 
             string detail = readError ? "Unable to read the Codex session folder." : live
                 ? current.Tokens.ToString("N0", CultureInfo.InvariantCulture) + " tokens recorded locally in this window. Includes cached input.\n" +
@@ -281,12 +267,33 @@ namespace TokenSpendWatcher
             if (live)
             {
                 detail += "\nSol and Astra estimates use completed local turns and observed quota movement.";
-                if (!current.Sol.HasValue || !current.Astra.HasValue)
-                    detail += "\n\u2014 means this window has insufficient history for that model.";
             }
             detail += "\nDrag to move. Click to switch windows. Click the X to exit.";
             if (tooltip.GetToolTip(this) != detail) tooltip.SetToolTip(this, detail);
             Invalidate();
+        }
+
+        private void ResizeStrip()
+        {
+            var size = new Size(bodyWidth + (closeVisible ? closeWidth : 0), Pixels(19));
+            if (ClientSize == size) return;
+
+            bool wasVisible = Visible;
+            int right = Right;
+            bool atRightEdge = right == Screen.FromRectangle(Bounds).WorkingArea.Right;
+            ClientSize = size;
+            if (wasVisible && !dragging)
+            {
+                if (!preferences.X.HasValue || atRightEdge) Left = right - Width;
+                KeepOnScreen();
+            }
+            Invalidate();
+        }
+
+        private void AddEstimate(PromptEstimate estimate, Color color)
+        {
+            Add(estimate.Model + " ", Ink);
+            Add(estimate.Count == 0 ? "0" : "~" + Compact(estimate.Count), color, true);
         }
 
         private void Add(string text, Color color, bool bold = false)
@@ -315,10 +322,34 @@ namespace TokenSpendWatcher
 
         private void RevealClose()
         {
-            closeTimer.Stop();
+            mouseAway.Reset();
             if (closeVisible) return;
             closeVisible = true;
-            Invalidate(CloseBounds);
+            ResizeStrip();
+            closeTimer.Start();
+        }
+
+        private void HideClose()
+        {
+            closeTimer.Stop();
+            mouseAway.Reset();
+            if (!closeVisible) return;
+            closeVisible = false;
+            ResizeStrip();
+        }
+
+        private void CheckCloseVisibility()
+        {
+            if (pressed || RectangleToScreen(ClientRectangle).Contains(Cursor.Position))
+            {
+                mouseAway.Reset();
+                return;
+            }
+            if (!mouseAway.IsRunning) mouseAway.Start();
+            if (mouseAway.ElapsedMilliseconds >= 5000 ||
+                NativeMethods.GetAsyncKeyState(1) < 0 || NativeMethods.GetAsyncKeyState(2) < 0 ||
+                NativeMethods.GetAsyncKeyState(4) < 0 || NativeMethods.GetAsyncKeyState(5) < 0 ||
+                NativeMethods.GetAsyncKeyState(6) < 0) HideClose();
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -330,18 +361,25 @@ namespace TokenSpendWatcher
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            closeTimer.Stop();
-            closeTimer.Start();
+            if (closeVisible) mouseAway.Restart();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) HideClose();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            var clicked = PointToScreen(e.Location);
+            bool overClose = closeVisible && CloseBounds.Contains(e.Location);
             RevealClose();
             if (e.Button != MouseButtons.Left) return;
-            dragOffset = e.Location;
+            dragOffset = PointToClient(clicked);
             pressed = true;
-            closePressed = CloseBounds.Contains(e.Location);
+            closePressed = overClose;
             Capture = true;
         }
 
@@ -381,11 +419,7 @@ namespace TokenSpendWatcher
             {
                 SetWindow(!preferences.Weekly);
             }
-            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position))
-            {
-                closeTimer.Stop();
-                closeTimer.Start();
-            }
+            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) mouseAway.Restart();
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
@@ -424,15 +458,10 @@ namespace TokenSpendWatcher
 
         internal static string Countdown(TimeSpan remaining)
         {
-            if (remaining.TotalDays >= 1) return remaining.Days + "d " + remaining.Hours + "h";
-            if (remaining.TotalHours >= 1) return remaining.Hours + "h " + remaining.Minutes + "m";
-            if (remaining.TotalMinutes >= 1) return remaining.Minutes + "m";
-            return "<1m";
-        }
-
-        private static string Prompts(long? count)
-        {
-            return count.HasValue ? (count.Value == 0 ? "0P" : "~" + Compact(count.Value) + "P") : "\u2014";
+            if (remaining.TotalDays >= 1) return remaining.Days + "D " + remaining.Hours + "H";
+            if (remaining.TotalHours >= 1) return remaining.Hours + "H " + remaining.Minutes + "M";
+            if (remaining.TotalMinutes >= 1) return remaining.Minutes + "M";
+            return "<1M";
         }
 
         private sealed class Part
@@ -441,6 +470,13 @@ namespace TokenSpendWatcher
             public Color Color;
             public Font Font;
             public int Width;
+        }
+
+        private static class NativeMethods
+        {
+            [DllImport("user32.dll")]
+            internal static extern short GetAsyncKeyState(int key);
+
         }
     }
 }
