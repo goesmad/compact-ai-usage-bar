@@ -41,6 +41,8 @@ namespace CompactAiUsageBar
         public bool ClaudeEnabled { get; set; }
         public int? X { get; set; }
         public int? Y { get; set; }
+        public bool AnchorRight { get; set; }
+        public bool AnchorBottom { get; set; }
 
         public Preferences()
         {
@@ -83,6 +85,7 @@ namespace CompactAiUsageBar
         private static readonly Color Amber = Color.FromArgb(255, 189, 47);
         private static readonly Color Rose = Color.FromArgb(255, 70, 91);
         private static readonly Color Pink = Color.FromArgb(255, 91, 220);
+        private static readonly Color AlertBackground = Color.FromArgb(188, 23, 45);
         private const string CloseText = "[X]";
         private const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
@@ -139,45 +142,14 @@ namespace CompactAiUsageBar
             RenderSnapshot();
             PositionOverlay();
 
-            var weekItem = new ToolStripMenuItem("Weekly window", null, (sender, args) => SetWindow(true));
-            var fiveItem = new ToolStripMenuItem("Five-hour window", null, (sender, args) => SetWindow(false));
-            menu.Items.Add(weekItem);
-            menu.Items.Add(fiveItem);
-
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Hide to tray", null, (sender, args) => HideToTray()));
-            menu.Opening += (sender, args) =>
-            {
-                weekItem.Checked = preferences.Weekly;
-                fiveItem.Checked = !preferences.Weekly;
-            };
+            PopulateMenu(menu, false);
             ContextMenuStrip = menu;
 
             tray.Icon = Icon;
             tray.Text = Text;
+            PopulateMenu(trayMenu, true);
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += (sender, args) => ShowFromTray();
-            trayMenu.Items.Add("Show overlay", null, (sender, args) => ShowFromTray());
-            trayMenu.Items.Add("Hide overlay", null, (sender, args) => HideToTray());
-            var claudeItem = new ToolStripMenuItem("Monitor Claude") { Checked = preferences.ClaudeEnabled, CheckOnClick = true };
-            claudeItem.CheckedChanged += async (sender, args) =>
-            {
-                preferences.ClaudeEnabled = claudeItem.Checked;
-                preferences.Save();
-                if (!preferences.ClaudeEnabled)
-                {
-                    claudeOpen = false;
-                    RenderSnapshot();
-                }
-                await RefreshUsage();
-            };
-            trayMenu.Items.Add(claudeItem);
-            trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add("Exit", null, (sender, args) =>
-            {
-                quitting = true;
-                Close();
-            });
 
             closeTimer.Tick += (sender, args) => CheckCloseVisibility();
             edgeTimer.Tick += (sender, args) => RaiseAtScreenEdge();
@@ -195,9 +167,48 @@ namespace CompactAiUsageBar
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
+        private void PopulateMenu(ContextMenuStrip target, bool fromTray)
+        {
+            var week = new ToolStripMenuItem("Weekly window", null, (sender, args) => SetWindow(true));
+            var five = new ToolStripMenuItem("Five-hour window", null, (sender, args) => SetWindow(false));
+            var show = new ToolStripMenuItem("Show overlay", null, (sender, args) => ShowFromTray());
+            var claude = new ToolStripMenuItem("Monitor Claude") { CheckOnClick = true };
+            claude.Click += async (sender, args) =>
+            {
+                preferences.ClaudeEnabled = claude.Checked;
+                preferences.Save();
+                if (!preferences.ClaudeEnabled)
+                {
+                    claudeOpen = false;
+                    RenderSnapshot();
+                }
+                await RefreshUsage();
+            };
+            target.Items.AddRange(new ToolStripItem[] { week, five, claude, show, new ToolStripSeparator() });
+            target.Items.Add(fromTray ? "Exit" : "Hide to tray", null, (sender, args) =>
+            {
+                if (!fromTray)
+                {
+                    HideToTray();
+                    return;
+                }
+                SavePosition();
+                quitting = true;
+                Close();
+            });
+            target.Opening += (sender, args) =>
+            {
+                week.Checked = preferences.Weekly;
+                five.Checked = !preferences.Weekly;
+                claude.Checked = preferences.ClaudeEnabled;
+                show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
+            };
+        }
+
         private void HideToTray()
         {
             HideClose();
+            SavePosition();
             Hide();
         }
 
@@ -205,7 +216,7 @@ namespace CompactAiUsageBar
         {
             WindowState = FormWindowState.Normal;
             Show();
-            KeepOnScreen();
+            PositionOverlay();
             RaiseAtScreenEdge();
         }
 
@@ -272,14 +283,23 @@ namespace CompactAiUsageBar
 
         private void PositionOverlay()
         {
-            var area = Screen.PrimaryScreen.Bounds;
-            Location = preferences.X.HasValue && preferences.Y.HasValue
-                ? new Point(preferences.X.Value, preferences.Y.Value)
-                : new Point(area.Left, area.Bottom - Height);
-            var monitor = Screen.FromRectangle(Bounds);
-            if (monitor.WorkingArea.Bottom < monitor.Bounds.Bottom && Math.Abs(Bottom - monitor.WorkingArea.Bottom) <= Pixels(24))
-                Top = monitor.Bounds.Bottom - Height;
+            bool saved = preferences.X.HasValue && preferences.Y.HasValue;
+            var point = saved ? new Point(preferences.X.Value, preferences.Y.Value) : Screen.PrimaryScreen.Bounds.Location;
+            var area = Screen.FromPoint(point).Bounds;
+            Location = new Point(preferences.AnchorRight ? area.Right - Width : point.X,
+                !saved || preferences.AnchorBottom ? area.Bottom - Height : point.Y);
             KeepOnScreen();
+        }
+
+        private void SavePosition()
+        {
+            if (!Visible || WindowState != FormWindowState.Normal) return;
+            var area = Screen.FromRectangle(Bounds).Bounds;
+            preferences.X = Left;
+            preferences.Y = Top;
+            preferences.AnchorRight = Right == area.Right;
+            preferences.AnchorBottom = Bottom == area.Bottom;
+            preferences.Save();
         }
 
         private void KeepOnScreen(bool snap = false)
@@ -313,10 +333,14 @@ namespace CompactAiUsageBar
         private void RenderSnapshot()
         {
             var now = DateTimeOffset.UtcNow;
+            var current = preferences.Weekly ? weekly : fiveHour;
+            var claudeQuota = claudeOpen ? claudeQuotas[preferences.Weekly ? 0 : 1] : null;
+            BackColor = (codexOpen && AboveThreshold(current == null ? null : current.Quota, now)) ||
+                AboveThreshold(claudeQuota, now) ? AlertBackground : Color.Black;
             parts.Clear();
             if (!codexOpen && !claudeOpen)
             {
-                AddLabel("codex or claude not detected");
+                AddLabel("No Codex/Claude detected.");
             }
             else
             {
@@ -325,20 +349,19 @@ namespace CompactAiUsageBar
                 if (codexOpen)
                 {
                     if (claudeOpen) AddLabel("codex ");
-                    AddCodex(preferences.Weekly ? weekly : fiveHour, now);
+                    AddCodex(current, now);
                 }
                 if (claudeOpen)
                 {
                     if (codexOpen) AddLabel(" / ");
                     AddLabel("claude ");
-                    var quota = claudeQuotas[preferences.Weekly ? 0 : 1];
-                    if (quota != null && quota.Reset > now) AddQuota(quota, now);
+                    if (claudeQuota != null && claudeQuota.Reset > now) AddQuota(claudeQuota, now);
                     else AddLabel("waiting for claude code usage");
                 }
             }
 
             AccessibleDescription = String.Concat(parts.ConvertAll(part => part.Text));
-            bodyWidth = Pixels(6);
+            bodyWidth = Pixels(10);
             using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
             {
                 foreach (Part part in parts)
@@ -349,6 +372,11 @@ namespace CompactAiUsageBar
             }
             ResizeStrip();
             Invalidate();
+        }
+
+        private static bool AboveThreshold(Quota quota, DateTimeOffset now)
+        {
+            return quota != null && quota.Reset > now && quota.Used > 90;
         }
 
         private void AddCodex(Snapshot current, DateTimeOffset now)
@@ -382,11 +410,15 @@ namespace CompactAiUsageBar
 
             bool wasVisible = Visible;
             int right = Right;
-            bool atRightEdge = right == Screen.FromRectangle(Bounds).Bounds.Right;
+            int bottom = Bottom;
+            var area = Screen.FromRectangle(Bounds).Bounds;
+            bool atRightEdge = right == area.Right;
+            bool atBottomEdge = bottom == area.Bottom;
             ClientSize = size;
             if (wasVisible && !dragging)
             {
-                if (!preferences.X.HasValue || atRightEdge) Left = right - Width;
+                if (atRightEdge) Left = right - Width;
+                if (atBottomEdge) Top = bottom - Height;
                 KeepOnScreen();
             }
             Invalidate();
@@ -406,7 +438,8 @@ namespace CompactAiUsageBar
 
         private void Add(string text, Color color, bool bold = false)
         {
-            parts.Add(new Part { Text = text, Color = color, Font = bold ? value : label });
+            parts.Add(new Part { Text = text, Color = BackColor == AlertBackground ? Color.White : color,
+                Font = bold ? value : label });
         }
 
         private Rectangle CloseBounds
@@ -417,7 +450,7 @@ namespace CompactAiUsageBar
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            int left = Pixels(3);
+            int left = Pixels(5);
             foreach (Part part in parts)
             {
                 var bounds = new Rectangle(left, 0, part.Width, ClientSize.Height);
@@ -425,7 +458,8 @@ namespace CompactAiUsageBar
                 left += part.Width;
             }
             if (closeVisible)
-                TextRenderer.DrawText(e.Graphics, CloseText, value, CloseBounds, Ink, TextFlags | TextFormatFlags.HorizontalCenter);
+                TextRenderer.DrawText(e.Graphics, CloseText, value, CloseBounds,
+                    BackColor == AlertBackground ? Color.White : Ink, TextFlags | TextFormatFlags.HorizontalCenter);
         }
 
         private void RevealClose()
@@ -515,9 +549,7 @@ namespace CompactAiUsageBar
             {
                 KeepOnScreen(snap: true);
                 RaiseAtScreenEdge();
-                preferences.X = Left;
-                preferences.Y = Top;
-                preferences.Save();
+                SavePosition();
             }
             else if (close && CloseBounds.Contains(e.Location))
             {
