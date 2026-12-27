@@ -18,8 +18,8 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 
 - Click the bar to switch between the five-hour and seven-day windows.
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
-- Hover to reveal `[X]`. Click it to hide the bar in the notification area. Double-click the GM tray icon to restore the overlay. To stop the app, right-click the tray icon and choose **Exit**.
-- Both right-click menus offer the same usage-window and Claude controls. The overlay has **Hide to tray**, and the tray has **Exit**.
+- Right-click the bar and choose **Hide to tray** to hide it. Double-click the GM tray icon to restore it.
+- Both right-click menus offer the same usage-window and Claude controls, and both have **Exit**. In the bar's menu, **Exit** is directly below **Hide to tray**.
 - The bar restores its last position after relaunch. When the displayed quota goes above 90%, the bar turns red with white text.
 
 ## Where the numbers come from

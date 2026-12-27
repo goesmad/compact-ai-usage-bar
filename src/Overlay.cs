@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -86,7 +85,6 @@ namespace CompactAiUsageBar
         private static readonly Color Rose = Color.FromArgb(255, 70, 91);
         private static readonly Color Pink = Color.FromArgb(255, 91, 220);
         private static readonly Color AlertBackground = Color.FromArgb(188, 23, 45);
-        private const string CloseText = "[X]";
         private const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
 
@@ -100,20 +98,14 @@ namespace CompactAiUsageBar
         private readonly Font label = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         private readonly Font value = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         private readonly List<Part> parts = new List<Part>();
-        private readonly System.Windows.Forms.Timer closeTimer = new System.Windows.Forms.Timer { Interval = 20 };
-        private readonly Stopwatch mouseAway = new Stopwatch();
         private Point dragOffset;
         private bool pressed;
-        private bool closePressed;
-        private bool closeVisible;
         private bool dragging;
         private bool busy;
         private bool codexOpen;
         private bool claudeOpen;
         private bool quitting;
         private double scale = 1;
-        private int bodyWidth;
-        private int closeWidth;
         private Snapshot weekly;
         private Snapshot fiveHour;
         private Quota[] claudeQuotas = new Quota[2];
@@ -134,11 +126,7 @@ namespace CompactAiUsageBar
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             AccessibleName = "AI usage overlay";
 
-            using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
-            {
-                scale = graphics.DpiX / 96.0;
-                closeWidth = TextRenderer.MeasureText(graphics, CloseText, value, Size.Empty, TextFlags).Width + Pixels(6);
-            }
+            using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero)) scale = graphics.DpiX / 96.0;
             RenderSnapshot();
             PositionOverlay();
 
@@ -151,7 +139,6 @@ namespace CompactAiUsageBar
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += (sender, args) => ShowFromTray();
 
-            closeTimer.Tick += (sender, args) => CheckCloseVisibility();
             edgeTimer.Tick += (sender, args) => RaiseAtScreenEdge();
             timer.Tick += async (sender, args) => await RefreshUsage();
             Shown += async (sender, args) =>
@@ -185,13 +172,9 @@ namespace CompactAiUsageBar
                 await RefreshUsage();
             };
             target.Items.AddRange(new ToolStripItem[] { week, five, claude, show, new ToolStripSeparator() });
-            target.Items.Add(fromTray ? "Exit" : "Hide to tray", null, (sender, args) =>
+            if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
+            target.Items.Add("Exit", null, (sender, args) =>
             {
-                if (!fromTray)
-                {
-                    HideToTray();
-                    return;
-                }
                 SavePosition();
                 quitting = true;
                 Close();
@@ -207,7 +190,6 @@ namespace CompactAiUsageBar
 
         private void HideToTray()
         {
-            HideClose();
             SavePosition();
             Hide();
         }
@@ -361,16 +343,16 @@ namespace CompactAiUsageBar
             }
 
             AccessibleDescription = String.Concat(parts.ConvertAll(part => part.Text));
-            bodyWidth = Pixels(10);
+            int width = Pixels(10);
             using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
             {
                 foreach (Part part in parts)
                 {
                     part.Width = TextRenderer.MeasureText(graphics, part.Text, part.Font, Size.Empty, TextFlags).Width;
-                    bodyWidth += part.Width;
+                    width += part.Width;
                 }
             }
-            ResizeStrip();
+            ResizeStrip(width);
             Invalidate();
         }
 
@@ -403,9 +385,9 @@ namespace CompactAiUsageBar
             Add(Countdown(quota.Reset - now), Pink, true);
         }
 
-        private void ResizeStrip()
+        private void ResizeStrip(int width)
         {
-            var size = new Size(bodyWidth + (closeVisible ? closeWidth : 0), Pixels(19));
+            var size = new Size(width, Pixels(19));
             if (ClientSize == size) return;
 
             bool wasVisible = Visible;
@@ -442,11 +424,6 @@ namespace CompactAiUsageBar
                 Font = bold ? value : label });
         }
 
-        private Rectangle CloseBounds
-        {
-            get { return new Rectangle(ClientSize.Width - closeWidth, 0, closeWidth, ClientSize.Height); }
-        }
-
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
@@ -457,78 +434,21 @@ namespace CompactAiUsageBar
                 TextRenderer.DrawText(e.Graphics, part.Text, part.Font, bounds, part.Color, TextFlags);
                 left += part.Width;
             }
-            if (closeVisible)
-                TextRenderer.DrawText(e.Graphics, CloseText, value, CloseBounds,
-                    BackColor == AlertBackground ? Color.White : Ink, TextFlags | TextFormatFlags.HorizontalCenter);
-        }
-
-        private void RevealClose()
-        {
-            mouseAway.Reset();
-            if (closeVisible) return;
-            closeVisible = true;
-            ResizeStrip();
-            closeTimer.Start();
-        }
-
-        private void HideClose()
-        {
-            closeTimer.Stop();
-            mouseAway.Reset();
-            if (!closeVisible) return;
-            closeVisible = false;
-            ResizeStrip();
-        }
-
-        private void CheckCloseVisibility()
-        {
-            if (pressed || RectangleToScreen(ClientRectangle).Contains(Cursor.Position))
-            {
-                mouseAway.Reset();
-                return;
-            }
-            if (!mouseAway.IsRunning) mouseAway.Start();
-            if (mouseAway.ElapsedMilliseconds >= 5000 ||
-                NativeMethods.GetAsyncKeyState(1) < 0 || NativeMethods.GetAsyncKeyState(2) < 0 ||
-                NativeMethods.GetAsyncKeyState(4) < 0 || NativeMethods.GetAsyncKeyState(5) < 0 ||
-                NativeMethods.GetAsyncKeyState(6) < 0) HideClose();
-        }
-
-        protected override void OnMouseEnter(EventArgs e)
-        {
-            base.OnMouseEnter(e);
-            RevealClose();
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (closeVisible) mouseAway.Restart();
-        }
-
-        protected override void OnDeactivate(EventArgs e)
-        {
-            base.OnDeactivate(e);
-            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) HideClose();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            var clicked = PointToScreen(e.Location);
-            bool overClose = closeVisible && CloseBounds.Contains(e.Location);
-            RevealClose();
             if (e.Button != MouseButtons.Left) return;
-            dragOffset = PointToClient(clicked);
+            dragOffset = e.Location;
             pressed = true;
-            closePressed = overClose;
             Capture = true;
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (!pressed || closePressed) return;
+            if (!pressed) return;
             Size slop = SystemInformation.DragSize;
             if (!dragging && Math.Abs(e.X - dragOffset.X) * 2 < slop.Width &&
                 Math.Abs(e.Y - dragOffset.Y) * 2 < slop.Height) return;
@@ -542,8 +462,7 @@ namespace CompactAiUsageBar
             base.OnMouseUp(e);
             if (e.Button != MouseButtons.Left || !pressed) return;
             bool moved = dragging;
-            bool close = closePressed;
-            pressed = dragging = closePressed = false;
+            pressed = dragging = false;
             Capture = false;
             if (moved)
             {
@@ -551,23 +470,17 @@ namespace CompactAiUsageBar
                 RaiseAtScreenEdge();
                 SavePosition();
             }
-            else if (close && CloseBounds.Contains(e.Location))
-            {
-                HideToTray();
-                return;
-            }
-            else if (!close && ClientRectangle.Contains(e.Location))
+            else if (ClientRectangle.Contains(e.Location))
             {
                 SetWindow(!preferences.Weekly);
             }
-            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) mouseAway.Restart();
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
             if (Capture) return;
-            pressed = dragging = closePressed = false;
+            pressed = dragging = false;
         }
 
         protected override void Dispose(bool disposing)
@@ -575,7 +488,6 @@ namespace CompactAiUsageBar
             if (disposing)
             {
                 timer.Dispose();
-                closeTimer.Dispose();
                 edgeTimer.Dispose();
                 tray.Dispose();
                 trayMenu.Dispose();
@@ -617,9 +529,6 @@ namespace CompactAiUsageBar
 
         private static class NativeMethods
         {
-            [DllImport("user32.dll")]
-            internal static extern short GetAsyncKeyState(int key);
-
             [DllImport("user32.dll")]
             internal static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
         }
