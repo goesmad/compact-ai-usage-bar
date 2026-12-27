@@ -74,6 +74,7 @@ namespace TokenSpendWatcher
     internal sealed class Overlay : Form
     {
         private static readonly Color Ink = Color.FromArgb(248, 249, 250);
+        private static readonly Color LabelInk = Color.FromArgb(199, 199, 199);
         private static readonly Color Cyan = Color.FromArgb(36, 200, 255);
         private static readonly Color Lime = Color.FromArgb(74, 255, 112);
         private static readonly Color Amber = Color.FromArgb(255, 189, 47);
@@ -232,18 +233,18 @@ namespace TokenSpendWatcher
             string countdown = live ? Countdown(quota.Reset - now) : quota == null ? missing : "PENDING";
 
             parts.Clear();
-            Add(preferences.Weekly ? "7D" : "5H", Ink, true);
-            Add(" / ", Ink);
+            Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
+            AddLabel(" / ");
             Add(live ? Compact(current.Tokens) : missing, Cyan, true);
-            Add(" TOKENS SPENT ", Ink);
+            AddLabel(" tokens spent ");
             Add("(" + (live ? quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%" : missing) + ")", quotaColor, true);
-            Add(" RESETS IN ", Ink);
+            AddLabel(" resets in ");
             Add(countdown, Violet, true);
             if (live && (current.Sol != null || current.Astra != null))
             {
-                Add(" / EST. PROMPTS LEFT: ", Ink);
+                AddLabel(" / prompts left: ");
                 if (current.Sol != null) AddEstimate(current.Sol, Amber);
-                if (current.Sol != null && current.Astra != null) Add(" / ", Ink);
+                if (current.Sol != null && current.Astra != null) AddLabel(" / ");
                 if (current.Astra != null) AddEstimate(current.Astra, Cyan);
             }
 
@@ -292,8 +293,13 @@ namespace TokenSpendWatcher
 
         private void AddEstimate(PromptEstimate estimate, Color color)
         {
-            Add(estimate.Model + " ", Ink);
-            Add(estimate.Count == 0 ? "0" : "~" + Compact(estimate.Count), color, true);
+            AddLabel(estimate.Model.ToLowerInvariant() + " ");
+            Add(Compact(estimate.Count), color, true);
+        }
+
+        private void AddLabel(string text)
+        {
+            Add(text, LabelInk);
         }
 
         private void Add(string text, Color color, bool bold = false)
