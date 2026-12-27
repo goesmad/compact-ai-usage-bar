@@ -77,6 +77,7 @@ namespace TokenSpendWatcher
         private static readonly Color Amber = Color.FromArgb(255, 202, 115);
         private static readonly Color Rose = Color.FromArgb(255, 131, 146);
         private static readonly Color Violet = Color.FromArgb(201, 168, 255);
+        private const string CloseText = "[X]";
         private const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
 
@@ -97,6 +98,7 @@ namespace TokenSpendWatcher
         private bool busy;
         private bool readError;
         private double scale = 1;
+        private int closeWidth;
         private Snapshot weekly;
         private Snapshot fiveHour;
 
@@ -116,7 +118,11 @@ namespace TokenSpendWatcher
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             AccessibleName = "Codex token spend overlay";
 
-            using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero)) scale = graphics.DpiX / 96.0;
+            using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
+            {
+                scale = graphics.DpiX / 96.0;
+                closeWidth = TextRenderer.MeasureText(graphics, CloseText, value, Size.Empty, TextFlags).Width + Pixels(6);
+            }
             RenderSnapshot();
             PositionOverlay();
 
@@ -192,18 +198,26 @@ namespace TokenSpendWatcher
 
         private void PositionOverlay()
         {
-            var area = Screen.PrimaryScreen.WorkingArea;
+            var area = Screen.PrimaryScreen.Bounds;
             Location = preferences.X.HasValue && preferences.Y.HasValue
                 ? new Point(preferences.X.Value, preferences.Y.Value)
                 : new Point(area.Right - Width - Pixels(14), area.Top + Pixels(12));
             KeepOnScreen();
         }
 
-        private void KeepOnScreen()
+        private void KeepOnScreen(bool snap = false)
         {
-            var area = Screen.FromRectangle(Bounds).WorkingArea;
-            Location = new Point(Math.Max(area.Left, Math.Min(Left, area.Right - Width)),
-                Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)));
+            var area = Screen.FromRectangle(Bounds).Bounds;
+            int distance = snap ? Pixels(12) : 0;
+            Location = new Point(EdgePosition(Left, area.Left, area.Right - Width, distance),
+                EdgePosition(Top, area.Top, area.Bottom - Height, distance));
+        }
+
+        private static int EdgePosition(int position, int minimum, int maximum, int distance)
+        {
+            if (position <= minimum + distance) return minimum;
+            if (position >= maximum - distance) return Math.Max(minimum, maximum);
+            return position;
         }
 
         private int Pixels(int pixels)
@@ -224,32 +238,37 @@ namespace TokenSpendWatcher
 
             parts.Clear();
             Add(preferences.Weekly ? "[7d]" : "[5h]", Ink, true);
-            Add("   ", Ink);
+            Add(" ", Ink, true);
             Add(live ? Compact(current.Tokens) : missing, Cyan, true);
-            Add(" TOK (", Ink);
-            Add(live ? quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%" : missing, quotaColor, true);
-            Add(")   RESET IN ", Ink);
+            Add(" TOK ", Ink);
+            Add("(" + (live ? quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%" : missing) + ")", quotaColor, true);
+            Add(" RESET IN ", Ink);
             Add(countdown, Violet, true);
-            Add("   SOL LEFT ", Ink);
+            Add(" SOL LEFT ", Ink);
             Add(Prompts(live ? current.Sol : null), Amber, true);
-            Add("   ASTRA LEFT ", Ink);
-            Add(Prompts(live ? current.Astra : null), Violet, true);
+            Add(" ASTRA LEFT ", Ink);
+            Add(Prompts(live ? current.Astra : null), Cyan, true);
 
             AccessibleDescription = String.Concat(parts.ConvertAll(part => part.Text));
-            int width = Pixels(34);
-            foreach (Part part in parts)
+            int width = Pixels(3) + closeWidth;
+            using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
             {
-                part.Width = TextRenderer.MeasureText(part.Text, part.Font, Size.Empty, TextFlags).Width;
-                width += part.Width;
+                foreach (Part part in parts)
+                {
+                    part.Width = TextRenderer.MeasureText(graphics, part.Text, part.Font, Size.Empty, TextFlags).Width;
+                    width += part.Width;
+                }
             }
-            if (ClientSize != new Size(width, Pixels(25)))
+            var size = new Size(width, Pixels(19));
+            if (ClientSize != size)
             {
                 bool wasVisible = Visible;
                 int right = Right;
-                ClientSize = new Size(width, Pixels(25));
+                bool atRightEdge = wasVisible && right == Screen.FromRectangle(Bounds).Bounds.Right;
+                ClientSize = size;
                 if (wasVisible && !dragging)
                 {
-                    if (!preferences.X.HasValue) Left = right - Width;
+                    if (!preferences.X.HasValue || atRightEdge) Left = right - Width;
                     KeepOnScreen();
                 }
             }
@@ -277,13 +296,13 @@ namespace TokenSpendWatcher
 
         private Rectangle CloseBounds
         {
-            get { return new Rectangle(ClientSize.Width - Pixels(23), 0, Pixels(23), ClientSize.Height); }
+            get { return new Rectangle(ClientSize.Width - closeWidth, 0, closeWidth, ClientSize.Height); }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            int left = Pixels(8);
+            int left = Pixels(3);
             foreach (Part part in parts)
             {
                 var bounds = new Rectangle(left, 0, part.Width, ClientSize.Height);
@@ -291,7 +310,7 @@ namespace TokenSpendWatcher
                 left += part.Width;
             }
             if (closeVisible)
-                TextRenderer.DrawText(e.Graphics, "\u00d7", value, CloseBounds, Ink, TextFlags | TextFormatFlags.HorizontalCenter);
+                TextRenderer.DrawText(e.Graphics, CloseText, value, CloseBounds, Ink, TextFlags | TextFormatFlags.HorizontalCenter);
         }
 
         private void RevealClose()
@@ -348,7 +367,7 @@ namespace TokenSpendWatcher
             Capture = false;
             if (moved)
             {
-                KeepOnScreen();
+                KeepOnScreen(snap: true);
                 preferences.X = Left;
                 preferences.Y = Top;
                 preferences.Save();

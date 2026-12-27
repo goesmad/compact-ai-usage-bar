@@ -13,7 +13,7 @@ From PowerShell in this folder:
 
 The build uses the Windows .NET Framework 4.x compiler. The resulting executable can also be opened directly from Explorer. If local execution policy blocks the build script, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1` for that build.
 
-Click once to switch between the five-hour and weekly windows. Drag the overlay to move it. Hover over the strip to reveal the X for closing it. The X hides five seconds after the pointer leaves. The app remembers these settings under `%LOCALAPPDATA%\TokenSpendWatcher`.
+Click once to switch between the five-hour and weekly windows. Drag the overlay to move it or snap it to any edge of the monitor, including the edge behind the taskbar. Hover over the strip to show `[X]`. It hides five seconds after the pointer leaves. The app remembers these settings under `%LOCALAPPDATA%\TokenSpendWatcher`.
 
 ## Reading the numbers
 
