@@ -1,28 +1,47 @@
-# Token Spend Watcher
+# Compact AI Usage Bar for Codex and Claude Code
 
-A tiny Windows overlay for Codex usage. The display is one solid black, always-on-top line with a token count, quota used, time until reset, and rough Sol and Astra prompt counts.
+A small, always-on-top Windows usage overlay. See Codex tokens, quota usage and reset times, with rough prompt counts for Sol, Astra and Terra. Optionally add Claude Code quota usage and reset times to the same strip.
 
-## Run
+![Compact AI Usage Bar showing sample Codex usage and Sol, Astra and Terra estimates](assets/screenshot.png)
 
-From PowerShell in this folder:
+## Build and run on Windows
 
 ```powershell
 .\build.ps1
 .\register-app.ps1
-.\bin\TokenSpendWatcher.exe
+.\bin\CompactAiUsageBar.exe
 ```
 
-The build uses the Windows .NET Framework 4.x compiler. Registration adds a Start menu entry and registers the executable with Windows for your user account. You can also launch the executable directly from Explorer. Rerun registration if you move the project.
+The build uses the Windows .NET Framework 4.x compiler. Registration adds a Start menu entry and registers the executable for your Windows user account. Run registration again after moving the project.
 
-Click once to switch between the five-hour and weekly windows. Drag the overlay to snap it to a visible monitor edge. At the taskbar, it snaps flush to the edge of the usable desktop. Hover over the strip to show `[X]`. It hides when you click elsewhere or five seconds after the pointer leaves. The app remembers these settings under `%LOCALAPPDATA%\TokenSpendWatcher`.
+## Controls
 
-## Reading the numbers
+- Click the bar to switch between the five-hour and seven-day windows.
+- Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
+- Hover to reveal `[X]`. Click it to hide the bar in the notification area. Double-click the GM tray icon to restore the overlay. To stop the app, right-click the tray icon and choose **Exit**.
+- Turn Claude monitoring on or off from the tray menu.
 
-- The app reads local Codex rollout logs every five seconds from `%USERPROFILE%\.codex\sessions`, or from `$env:CODEX_HOME\sessions` when configured. It makes no network requests.
-- **Tokens** are the raw tokens recorded locally during the displayed window, including cached input. Activity on other devices and usage absent from the logs are outside this count.
-- **Quota % and reset** come from the latest matching Codex quota snapshot. The app waits for a new snapshot when a reset passes.
-- **Est. prompts left** shows the most recently used Sol and Astra versions with enough local history for an estimate. Estimates use average tokens per completed turn and observed percentage changes for that version. Prompt size, reasoning effort, and simultaneous activity can change the result.
+## Where the numbers come from
 
-## Icon
+**Codex** is shown while the Codex desktop window is open. The overlay reads JSONL session records from `%USERPROFILE%\.codex\sessions` or the `CODEX_HOME` override. The token total includes cached input recorded by this device. The quota percentage and reset come from the latest matching Codex snapshot. Prompt counts use completed local turns and quota changes for the displayed model version. Models without enough history are omitted.
 
-The GM icon is available as [ICO](assets/gm.ico) and [PNG](assets/gm.png). It uses white Montserrat Bold lettering on a rounded black tile.
+**Claude** is shown while Claude Desktop or Claude Code is running and monitoring is enabled. Quota and reset come from the Claude Code status-line feed. The feed does not report tokens spent in the quota window or equivalent prompt estimates. Desktop detection works without a feed and shows that it is waiting for usage.
+
+### Enable the Claude Code feed
+
+Add a `statusLine` entry to Claude Code's user settings at `%USERPROFILE%\.claude\settings.json`. This example uses PowerShell 7 (`pwsh.exe`). Replace the path with the actual location of this project's script. If you already use a custom status line, keep it and forward the same stdin JSON to this script from your existing command.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "pwsh.exe -NoProfile -File \"F:/code/apps/compact-ai-usage-bar/claude-statusline.ps1\""
+  }
+}
+```
+
+The script saves only the two quota percentages and reset timestamps under `%LOCALAPPDATA%\CompactAiUsageBar`. It performs no network requests and reads no credentials. Claude Code emits rate-limit fields when the plan supports them and a session has received an API response. See [Claude Code's status-line documentation](https://code.claude.com/docs/en/statusline#rate-limit-usage).
+
+## App icon
+
+The rounded GM icon uses white Montserrat Bold lettering. [ICO](assets/gm.ico) · [PNG](assets/gm.png)

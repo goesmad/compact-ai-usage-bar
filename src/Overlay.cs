@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
-namespace TokenSpendWatcher
+namespace CompactAiUsageBar
 {
     internal static class Program
     {
@@ -18,7 +18,7 @@ namespace TokenSpendWatcher
         private static void Main()
         {
             bool first;
-            using (var instance = new Mutex(true, @"Local\TokenSpendWatcher", out first))
+            using (var instance = new Mutex(true, @"Local\CompactAiUsageBar", out first))
             {
                 if (!first) return;
                 Application.EnableVisualStyles();
@@ -34,23 +34,26 @@ namespace TokenSpendWatcher
 
     public sealed class Preferences
     {
-        private static readonly string FilePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TokenSpendWatcher", "settings.json");
+        private static readonly string LocalData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        private static readonly string FilePath = Path.Combine(LocalData, "CompactAiUsageBar", "settings.json");
 
         public bool Weekly { get; set; }
+        public bool ClaudeEnabled { get; set; }
         public int? X { get; set; }
         public int? Y { get; set; }
 
         public Preferences()
         {
             Weekly = true;
+            ClaudeEnabled = true;
         }
 
         public static Preferences Load()
         {
             try
             {
-                return new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(FilePath)) ?? new Preferences();
+                string path = File.Exists(FilePath) ? FilePath : Path.Combine(LocalData, "TokenSpendWatcher", "settings.json");
+                return new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(path)) ?? new Preferences();
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -75,20 +78,22 @@ namespace TokenSpendWatcher
     {
         private static readonly Color Ink = Color.FromArgb(248, 249, 250);
         private static readonly Color LabelInk = Color.FromArgb(199, 199, 199);
-        private static readonly Color Cyan = Color.FromArgb(36, 200, 255);
-        private static readonly Color Lime = Color.FromArgb(74, 255, 112);
+        private static readonly Color Cyan = Color.FromArgb(21, 239, 255);
+        private static readonly Color Lime = Color.FromArgb(66, 255, 45);
         private static readonly Color Amber = Color.FromArgb(255, 189, 47);
         private static readonly Color Rose = Color.FromArgb(255, 70, 91);
-        private static readonly Color Violet = Color.FromArgb(201, 124, 255);
+        private static readonly Color Pink = Color.FromArgb(255, 91, 220);
         private const string CloseText = "[X]";
         private const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
 
         private readonly UsageLog log;
         private readonly Preferences preferences = Preferences.Load();
-        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 5000 };
-        private readonly ToolTip tooltip = new ToolTip { InitialDelay = 650, AutoPopDelay = 20000, ShowAlways = true };
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 3000 };
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
+        private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
+        private readonly NotifyIcon tray = new NotifyIcon();
+        private readonly System.Windows.Forms.Timer edgeTimer = new System.Windows.Forms.Timer { Interval = 500 };
         private readonly Font label = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         private readonly Font value = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         private readonly List<Part> parts = new List<Part>();
@@ -100,19 +105,22 @@ namespace TokenSpendWatcher
         private bool closeVisible;
         private bool dragging;
         private bool busy;
-        private bool readError;
+        private bool codexOpen;
+        private bool claudeOpen;
+        private bool quitting;
         private double scale = 1;
         private int bodyWidth;
         private int closeWidth;
         private Snapshot weekly;
         private Snapshot fiveHour;
+        private Quota[] claudeQuotas = new Quota[2];
 
 
         public Overlay(UsageLog log)
         {
             this.log = log;
-            Text = "Token Spend Watcher";
-            Name = "TokenSpendWatcher";
+            Text = "Compact AI Usage Bar";
+            Name = "CompactAiUsageBar";
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -121,7 +129,7 @@ namespace TokenSpendWatcher
             DoubleBuffered = true;
             BackColor = Color.Black;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            AccessibleName = "Codex token spend overlay";
+            AccessibleName = "AI usage overlay";
 
             using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
             {
@@ -137,7 +145,7 @@ namespace TokenSpendWatcher
             menu.Items.Add(fiveItem);
 
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Exit", null, (sender, args) => Close()));
+            menu.Items.Add(new ToolStripMenuItem("Hide to tray", null, (sender, args) => HideToTray()));
             menu.Opening += (sender, args) =>
             {
                 weekItem.Checked = preferences.Weekly;
@@ -145,37 +153,107 @@ namespace TokenSpendWatcher
             };
             ContextMenuStrip = menu;
 
+            tray.Icon = Icon;
+            tray.Text = Text;
+            tray.ContextMenuStrip = trayMenu;
+            tray.DoubleClick += (sender, args) => ShowFromTray();
+            trayMenu.Items.Add("Show overlay", null, (sender, args) => ShowFromTray());
+            trayMenu.Items.Add("Hide overlay", null, (sender, args) => HideToTray());
+            var claudeItem = new ToolStripMenuItem("Monitor Claude") { Checked = preferences.ClaudeEnabled, CheckOnClick = true };
+            claudeItem.CheckedChanged += async (sender, args) =>
+            {
+                preferences.ClaudeEnabled = claudeItem.Checked;
+                preferences.Save();
+                if (!preferences.ClaudeEnabled)
+                {
+                    claudeOpen = false;
+                    RenderSnapshot();
+                }
+                await RefreshUsage();
+            };
+            trayMenu.Items.Add(claudeItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("Exit", null, (sender, args) =>
+            {
+                quitting = true;
+                Close();
+            });
+
             closeTimer.Tick += (sender, args) => CheckCloseVisibility();
+            edgeTimer.Tick += (sender, args) => RaiseAtScreenEdge();
             timer.Tick += async (sender, args) => await RefreshUsage();
             Shown += async (sender, args) =>
             {
-                KeepOnScreen();
+                PositionOverlay();
+                tray.Visible = true;
                 timer.Start();
+                edgeTimer.Start();
+                RaiseAtScreenEdge();
                 await RefreshUsage();
             };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
+        private void HideToTray()
+        {
+            HideClose();
+            Hide();
+        }
+
+        private void ShowFromTray()
+        {
+            WindowState = FormWindowState.Normal;
+            Show();
+            KeepOnScreen();
+            RaiseAtScreenEdge();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (!quitting && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                HideToTray();
+            }
+        }
+
         private async Task RefreshUsage()
         {
             if (busy) return;
             busy = true;
+            bool monitorClaude = preferences.ClaudeEnabled;
             try
             {
                 var results = await Task.Run(() =>
                 {
                     var now = DateTimeOffset.UtcNow;
-                    log.Refresh(now);
-                    return new[] { log.Summarize(now, true), log.Summarize(now, false) };
+                    bool codex = UsageSources.CodexOpen();
+                    bool claude = monitorClaude && UsageSources.ClaudeOpen();
+                    Snapshot week = null;
+                    Snapshot shortWindow = null;
+                    if (codex)
+                    {
+                        try
+                        {
+                            log.Refresh(now);
+                            week = log.Summarize(now, true);
+                            shortWindow = log.Summarize(now, false);
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    return new { Codex = codex, Claude = claude, Week = week, Short = shortWindow,
+                        ClaudeQuotas = claude ? UsageSources.ReadClaudeQuotas(now) : new Quota[2] };
                 });
                 if (IsDisposed) return;
-                weekly = results[0];
-                fiveHour = results[1];
-                readError = false;
+                codexOpen = results.Codex;
+                claudeOpen = preferences.ClaudeEnabled && results.Claude;
+                weekly = results.Week;
+                fiveHour = results.Short;
+                claudeQuotas = results.ClaudeQuotas;
             }
-            catch (IOException) { readError = true; }
-            catch (UnauthorizedAccessException) { readError = true; }
             finally { busy = false; }
 
             if (!IsDisposed)
@@ -194,19 +272,30 @@ namespace TokenSpendWatcher
 
         private void PositionOverlay()
         {
-            var area = Screen.PrimaryScreen.WorkingArea;
+            var area = Screen.PrimaryScreen.Bounds;
             Location = preferences.X.HasValue && preferences.Y.HasValue
                 ? new Point(preferences.X.Value, preferences.Y.Value)
-                : new Point(area.Right - Width - Pixels(14), area.Top + Pixels(12));
+                : new Point(area.Left, area.Bottom - Height);
+            var monitor = Screen.FromRectangle(Bounds);
+            if (monitor.WorkingArea.Bottom < monitor.Bounds.Bottom && Math.Abs(Bottom - monitor.WorkingArea.Bottom) <= Pixels(24))
+                Top = monitor.Bounds.Bottom - Height;
             KeepOnScreen();
         }
 
         private void KeepOnScreen(bool snap = false)
         {
-            var area = Screen.FromRectangle(Bounds).WorkingArea;
+            var area = Screen.FromRectangle(Bounds).Bounds;
             int distance = snap ? Pixels(12) : 0;
             Location = new Point(EdgePosition(Left, area.Left, area.Right - Width, distance),
                 EdgePosition(Top, area.Top, area.Bottom - Height, distance));
+        }
+
+        private void RaiseAtScreenEdge()
+        {
+            if (!Visible || pressed || WindowState != FormWindowState.Normal ||
+                Screen.FromRectangle(Bounds).WorkingArea.Contains(Bounds)) return;
+            // Raise within the topmost group without moving, resizing, or activating.
+            NativeMethods.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
         }
 
         private static int EdgePosition(int position, int minimum, int maximum, int distance)
@@ -223,29 +312,29 @@ namespace TokenSpendWatcher
 
         private void RenderSnapshot()
         {
-            var current = preferences.Weekly ? weekly : fiveHour;
             var now = DateTimeOffset.UtcNow;
-            Quota quota = current == null ? null : current.Quota;
-            bool live = quota != null && quota.Reset > now;
-            double used = live ? quota.Used : 0;
-            Color quotaColor = !live ? Ink : used >= 90 ? Rose : used >= 70 ? Color.FromArgb(255, 221, 80) : Lime;
-            string missing = "\u2014";
-            string countdown = live ? Countdown(quota.Reset - now) : quota == null ? missing : "PENDING";
-
             parts.Clear();
-            Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
-            AddLabel(" / ");
-            Add(live ? Compact(current.Tokens) : missing, Cyan, true);
-            AddLabel(" tokens spent ");
-            Add("(" + (live ? quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%" : missing) + ")", quotaColor, true);
-            AddLabel(" resets in ");
-            Add(countdown, Violet, true);
-            if (live && (current.Sol != null || current.Astra != null))
+            if (!codexOpen && !claudeOpen)
             {
-                AddLabel(" / prompts left: ");
-                if (current.Sol != null) AddEstimate(current.Sol, Amber);
-                if (current.Sol != null && current.Astra != null) AddLabel(" / ");
-                if (current.Astra != null) AddEstimate(current.Astra, Cyan);
+                AddLabel("codex or claude not detected");
+            }
+            else
+            {
+                Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
+                AddLabel(" / ");
+                if (codexOpen)
+                {
+                    if (claudeOpen) AddLabel("codex ");
+                    AddCodex(preferences.Weekly ? weekly : fiveHour, now);
+                }
+                if (claudeOpen)
+                {
+                    if (codexOpen) AddLabel(" / ");
+                    AddLabel("claude ");
+                    var quota = claudeQuotas[preferences.Weekly ? 0 : 1];
+                    if (quota != null && quota.Reset > now) AddQuota(quota, now);
+                    else AddLabel("waiting for claude code usage");
+                }
             }
 
             AccessibleDescription = String.Concat(parts.ConvertAll(part => part.Text));
@@ -259,19 +348,31 @@ namespace TokenSpendWatcher
                 }
             }
             ResizeStrip();
-
-            string detail = readError ? "Unable to read the Codex session folder." : live
-                ? current.Tokens.ToString("N0", CultureInfo.InvariantCulture) + " tokens recorded locally in this window. Includes cached input.\n" +
-                    "Last read at " + current.Now.ToLocalTime().ToString("HH:mm:ss") +
-                    ". Resets " + quota.Reset.ToLocalTime().ToString("ddd, MMM d HH:mm") + "."
-                : quota == null ? "Waiting for a local Codex quota snapshot." : "Reset passed. Waiting for a fresh quota snapshot.";
-            if (live)
-            {
-                detail += "\nSol and Astra estimates use completed local turns and observed quota movement.";
-            }
-            detail += "\nDrag to move. Click to switch windows. Click the X to exit.";
-            if (tooltip.GetToolTip(this) != detail) tooltip.SetToolTip(this, detail);
             Invalidate();
+        }
+
+        private void AddCodex(Snapshot current, DateTimeOffset now)
+        {
+            Quota quota = current == null ? null : current.Quota;
+            if (quota == null || quota.Reset <= now)
+            {
+                AddLabel("waiting for codex usage");
+                return;
+            }
+            Add(Compact(current.Tokens), Cyan, true);
+            AddLabel(" tokens spent ");
+            AddQuota(quota, now);
+            AddEstimate(current.Sol, Amber);
+            AddEstimate(current.Astra, Cyan);
+            AddEstimate(current.Terra, Ink);
+        }
+
+        private void AddQuota(Quota quota, DateTimeOffset now)
+        {
+            Color quotaColor = quota.Used >= 90 ? Rose : quota.Used >= 70 ? Color.FromArgb(255, 221, 80) : Lime;
+            Add("(" + quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%)", quotaColor, true);
+            AddLabel(" resets in ");
+            Add(Countdown(quota.Reset - now), Pink, true);
         }
 
         private void ResizeStrip()
@@ -281,7 +382,7 @@ namespace TokenSpendWatcher
 
             bool wasVisible = Visible;
             int right = Right;
-            bool atRightEdge = right == Screen.FromRectangle(Bounds).WorkingArea.Right;
+            bool atRightEdge = right == Screen.FromRectangle(Bounds).Bounds.Right;
             ClientSize = size;
             if (wasVisible && !dragging)
             {
@@ -293,8 +394,9 @@ namespace TokenSpendWatcher
 
         private void AddEstimate(PromptEstimate estimate, Color color)
         {
-            AddLabel(estimate.Model.ToLowerInvariant() + " ");
-            Add(Compact(estimate.Count), color, true);
+            if (estimate == null) return;
+            AddLabel(" / " + estimate.Model.ToLowerInvariant() + " left ");
+            Add("~" + Compact(estimate.Count), color, true);
         }
 
         private void AddLabel(string text)
@@ -412,13 +514,14 @@ namespace TokenSpendWatcher
             if (moved)
             {
                 KeepOnScreen(snap: true);
+                RaiseAtScreenEdge();
                 preferences.X = Left;
                 preferences.Y = Top;
                 preferences.Save();
             }
             else if (close && CloseBounds.Contains(e.Location))
             {
-                Close();
+                HideToTray();
                 return;
             }
             else if (!close && ClientRectangle.Contains(e.Location))
@@ -441,7 +544,9 @@ namespace TokenSpendWatcher
             {
                 timer.Dispose();
                 closeTimer.Dispose();
-                tooltip.Dispose();
+                edgeTimer.Dispose();
+                tray.Dispose();
+                trayMenu.Dispose();
                 menu.Dispose();
                 label.Dispose();
                 value.Dispose();
@@ -483,6 +588,8 @@ namespace TokenSpendWatcher
             [DllImport("user32.dll")]
             internal static extern short GetAsyncKeyState(int key);
 
+            [DllImport("user32.dll")]
+            internal static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
         }
     }
 }

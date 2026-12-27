@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
-namespace TokenSpendWatcher
+namespace CompactAiUsageBar
 {
     internal sealed class Quota
     {
@@ -28,11 +28,11 @@ namespace TokenSpendWatcher
 
     internal sealed class Snapshot
     {
-        public DateTimeOffset Now;
         public Quota Quota;
         public long Tokens;
         public PromptEstimate Sol;
         public PromptEstimate Astra;
+        public PromptEstimate Terra;
     }
 
     internal sealed class PromptEstimate
@@ -62,7 +62,7 @@ namespace TokenSpendWatcher
 
     internal sealed class UsageLog
     {
-        private static readonly Regex PromptModel = new Regex(@"^gpt-([0-9]+(?:\.[0-9]+)*)-(sol|astra)(?:-|$)",
+        private static readonly Regex PromptModel = new Regex(@"^gpt-([0-9]+(?:\.[0-9]+)*)-(sol|astra|terra)(?:-|$)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private readonly string directory;
         private readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>(StringComparer.OrdinalIgnoreCase);
@@ -157,7 +157,7 @@ namespace TokenSpendWatcher
                 intervalTokens = 0;
             }
 
-            var snapshot = new Snapshot { Now = now, Quota = latest };
+            var snapshot = new Snapshot { Quota = latest };
             if (latest == null || latest.Reset <= now) return snapshot;
 
             DateTimeOffset start = latest.Reset.AddMinutes(-minutes);
@@ -171,7 +171,9 @@ namespace TokenSpendWatcher
                     snapshot.Sol = new PromptEstimate { Model = model.Key, Count = estimate.Value };
                 if (snapshot.Astra == null && model.Key.StartsWith("ASTRA-", StringComparison.Ordinal))
                     snapshot.Astra = new PromptEstimate { Model = model.Key, Count = estimate.Value };
-                if (snapshot.Sol != null && snapshot.Astra != null) break;
+                if (snapshot.Terra == null && model.Key.StartsWith("TERRA-", StringComparison.Ordinal))
+                    snapshot.Terra = new PromptEstimate { Model = model.Key, Count = estimate.Value };
+                if (snapshot.Sol != null && snapshot.Astra != null && snapshot.Terra != null) break;
             }
             return snapshot;
         }
