@@ -89,6 +89,7 @@ namespace CompactAiUsageBar
         private static readonly Color Amber = Color.FromArgb(255, 189, 47);
         private static readonly Color Rose = Color.FromArgb(255, 31, 57);
         private static readonly Color Pink = Color.FromArgb(255, 91, 220);
+        private static readonly Color Blue = Color.FromArgb(90, 163, 255);
         private static readonly Color AlertBackground = Color.FromArgb(255, 14, 38);
         private const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
@@ -100,6 +101,7 @@ namespace CompactAiUsageBar
         private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly System.Windows.Forms.Timer edgeTimer = new System.Windows.Forms.Timer { Interval = 500 };
+        private readonly System.Windows.Forms.Timer hoverTimer = new System.Windows.Forms.Timer { Interval = 90 };
         private readonly Font label = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         private readonly Font value = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         private readonly List<Part> parts = new List<Part>();
@@ -117,6 +119,11 @@ namespace CompactAiUsageBar
         private readonly Quota[] confirmedCodex = new Quota[2];
         private DateTimeOffset nextCodexCheck;
         private int lastReset = -1;
+        private int[] running = new int[2];
+        private StatisticsPanel statistics;
+        private UsageHistory history;
+        private int awayTicks;
+        private bool keepStatisticsOpen;
 
 
         public Overlay(UsageLog log)
@@ -149,6 +156,7 @@ namespace CompactAiUsageBar
             tray.BalloonTipClicked += (sender, args) => { if (lastReset >= 0) EditResetNote(lastReset); };
 
             edgeTimer.Tick += (sender, args) => RaiseAtScreenEdge();
+            hoverTimer.Tick += (sender, args) => CheckStatisticsHover();
             timer.Tick += async (sender, args) => await RefreshUsage();
             Shown += async (sender, args) =>
             {
@@ -168,6 +176,11 @@ namespace CompactAiUsageBar
             var week = new ToolStripMenuItem("Weekly window", null, (sender, args) => SetWindow(true));
             var five = new ToolStripMenuItem("Five-hour window", null, (sender, args) => SetWindow(false));
             var show = new ToolStripMenuItem("Show overlay", null, (sender, args) => ShowFromTray());
+            var stats = new ToolStripMenuItem("Statistics", null, (sender, args) =>
+            {
+                if (!Visible || WindowState == FormWindowState.Minimized) ShowFromTray();
+                OpenStatistics(true);
+            });
             var claude = new ToolStripMenuItem("Monitor Claude") { CheckOnClick = true };
             claude.Click += async (sender, args) =>
             {
@@ -186,7 +199,7 @@ namespace CompactAiUsageBar
                 int index = i;
                 notes.DropDownItems.Add(ResetName(index), null, (sender, args) => EditResetNote(index));
             }
-            target.Items.AddRange(new ToolStripItem[] { week, five, claude, notes, show, new ToolStripSeparator() });
+            target.Items.AddRange(new ToolStripItem[] { week, five, claude, notes, stats, show, new ToolStripSeparator() });
             if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
             target.Items.Add("Exit", null, (sender, args) =>
             {
@@ -242,6 +255,7 @@ namespace CompactAiUsageBar
 
         private void HideToTray()
         {
+            CloseStatistics();
             SavePosition();
             Hide();
         }
@@ -269,6 +283,7 @@ namespace CompactAiUsageBar
             if (busy) return;
             busy = true;
             bool monitorClaude = preferences.ClaudeEnabled;
+            bool wantsHistory = statistics != null && statistics.Visible;
             var checkAt = DateTimeOffset.UtcNow;
             bool queryCodex = checkAt >= nextCodexCheck &&
                 (preferences.Resets[0].Due(checkAt.AddSeconds(-5)) || preferences.Resets[1].Due(checkAt.AddSeconds(-5)));
@@ -287,18 +302,25 @@ namespace CompactAiUsageBar
                     bool claude = monitorClaude && UsageSources.ClaudeOpen();
                     Snapshot week = null;
                     Snapshot shortWindow = null;
-                    if (codex)
+                    int[] threads = new int[2];
+                    UsageHistory stats = null;
+                    if (codex || wantsHistory)
                     {
                         try
                         {
-                            log.Refresh(now);
-                            week = log.Summarize(now, true);
-                            shortWindow = log.Summarize(now, false);
+                            log.Refresh(now, wantsHistory);
+                            if (codex)
+                            {
+                                week = log.Summarize(now, true);
+                                shortWindow = log.Summarize(now, false);
+                                threads = log.Running(now);
+                            }
+                            if (wantsHistory) stats = log.History(now);
                         }
                         catch (IOException) { }
                         catch (UnauthorizedAccessException) { }
                     }
-                    return new { Codex = codex, Claude = claude, Week = week, Short = shortWindow,
+                    return new { Codex = codex, Claude = claude, Week = week, Short = shortWindow, Threads = threads, History = stats,
                         ClaudeQuotas = claude ? UsageSources.ReadClaudeQuotas(now) : new Quota[2],
                         LiveCodex = queryCodex ? CodexQuotaProbe.Read() : new Quota[2] };
                 });
@@ -307,6 +329,12 @@ namespace CompactAiUsageBar
                 claudeOpen = preferences.ClaudeEnabled && results.Claude;
                 weekly = results.Week;
                 fiveHour = results.Short;
+                running = results.Threads;
+                if (results.History != null)
+                {
+                    history = results.History;
+                    if (statistics != null) statistics.SetHistory(history);
+                }
                 claudeQuotas = claudeOpen ? results.ClaudeQuotas : new Quota[2];
                 CheckResets(results.LiveCodex);
             }
@@ -316,6 +344,7 @@ namespace CompactAiUsageBar
             {
                 RenderSnapshot();
                 if (!pressed && WindowState == FormWindowState.Normal) KeepOnScreen();
+                if (statistics != null && statistics.Visible) PlaceStatistics();
             }
         }
 
@@ -473,6 +502,7 @@ namespace CompactAiUsageBar
             {
                 Add("(0%)", Lime, true);
                 AddLabel(" quota available");
+                AddRunning();
                 return;
             }
             if (quota == null || quota.Reset <= now)
@@ -483,6 +513,7 @@ namespace CompactAiUsageBar
                     AddLabel(" checking reset");
                 }
                 else AddLabel("waiting for codex usage");
+                AddRunning();
                 return;
             }
             if (current != null && current.Quota == quota)
@@ -491,10 +522,21 @@ namespace CompactAiUsageBar
                 AddLabel(" tokens spent ");
             }
             AddQuota(quota, now);
+            AddRunning();
             if (IsCapped(quota) || current == null || current.Quota != quota) return;
-            AddEstimate(current.Sol, Amber);
-            AddEstimate(current.Astra, Cyan);
-            AddEstimate(current.Terra, Ink);
+            bool first = true;
+            AddEstimate(current.Sol, Amber, ref first);
+            AddEstimate(current.Astra, Cyan, ref first);
+            AddEstimate(current.Terra, Ink, ref first);
+        }
+
+        private void AddRunning()
+        {
+            if (running[0] == 0 && running[1] == 0) return;
+            AddLabel(" / ");
+            Add(running[0].ToString(CultureInfo.InvariantCulture) + " running", Lime, true);
+            AddLabel(" + ");
+            Add(running[1].ToString(CultureInfo.InvariantCulture) + (running[1] == 1 ? " subagent" : " subagents"), Blue, true);
         }
 
         private void AddQuota(Quota quota, DateTimeOffset now)
@@ -527,11 +569,12 @@ namespace CompactAiUsageBar
             Invalidate();
         }
 
-        private void AddEstimate(PromptEstimate estimate, Color color)
+        private void AddEstimate(PromptEstimate estimate, Color color, ref bool first)
         {
             if (estimate == null || estimate.Count <= 0) return;
-            AddLabel(" / " + estimate.Model.ToLowerInvariant() + " left ");
+            AddLabel((first ? " / " : ", ") + estimate.Model.ToLowerInvariant() + " left ");
             Add("~" + Compact(estimate.Count), color, true);
+            first = false;
         }
 
         private void AddLabel(string text)
@@ -557,6 +600,60 @@ namespace CompactAiUsageBar
             }
         }
 
+        private async void OpenStatistics(bool keepOpen)
+        {
+            if (statistics == null)
+            {
+                statistics = new StatisticsPanel(scale);
+                statistics.SetHistory(history);
+            }
+            keepStatisticsOpen |= keepOpen;
+            PlaceStatistics();
+            if (!statistics.Visible) statistics.Show(this);
+            if (keepOpen) statistics.Activate();
+            hoverTimer.Start();
+            await RefreshUsage();
+        }
+
+        private void PlaceStatistics()
+        {
+            statistics.Attach(Bounds, Screen.FromRectangle(Bounds).Bounds);
+        }
+
+        private void CloseStatistics()
+        {
+            hoverTimer.Stop();
+            keepStatisticsOpen = false;
+            awayTicks = 0;
+            if (statistics != null) statistics.Hide();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            awayTicks = 0;
+            hoverTimer.Start();
+        }
+
+        private void CheckStatisticsHover()
+        {
+            if (!Visible || WindowState != FormWindowState.Normal || dragging || menu.Visible)
+            {
+                CloseStatistics();
+                return;
+            }
+            var pointer = Cursor.Position;
+            bool overBar = Bounds.Contains(pointer);
+            if (statistics == null || !statistics.Visible)
+            {
+                if (!pressed && overBar && !keepStatisticsOpen) OpenStatistics(false);
+                else CloseStatistics();
+                return;
+            }
+            if (keepStatisticsOpen || overBar || statistics.Bounds.Contains(pointer)) awayTicks = 0;
+            else if (++awayTicks >= 3) CloseStatistics();
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
@@ -573,6 +670,7 @@ namespace CompactAiUsageBar
             Size slop = SystemInformation.DragSize;
             if (!dragging && Math.Abs(e.X - dragOffset.X) * 2 < slop.Width &&
                 Math.Abs(e.Y - dragOffset.Y) * 2 < slop.Height) return;
+            if (!dragging) CloseStatistics();
             dragging = true;
             Point cursor = Cursor.Position;
             Location = new Point(cursor.X - dragOffset.X, cursor.Y - dragOffset.Y);
@@ -610,6 +708,8 @@ namespace CompactAiUsageBar
             {
                 timer.Dispose();
                 edgeTimer.Dispose();
+                hoverTimer.Dispose();
+                if (statistics != null) statistics.Dispose();
                 tray.Dispose();
                 trayMenu.Dispose();
                 menu.Dispose();

@@ -21,6 +21,9 @@ namespace CompactAiUsageBar
         public long Ordinal;
         public long Tokens;
         public string Model;
+        public string ChartModel;
+        public string Tool;
+        public bool TurnFinished;
         public long CompletedTokens;
         public Quota Weekly;
         public Quota FiveHour;
@@ -65,22 +68,29 @@ namespace CompactAiUsageBar
         private static readonly Regex PromptModel = new Regex(@"^gpt-([0-9]+(?:\.[0-9]+)*)-(sol|astra|terra)(?:-|$)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private readonly string directory;
+        private readonly string archive;
         private readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>(StringComparer.OrdinalIgnoreCase);
         private List<Activity> activity = new List<Activity>();
+        private UsageHistory history;
+        private bool includeHistory;
 
         public UsageLog(string directory)
         {
             this.directory = directory;
+            if (String.Equals(Path.GetFileName(directory), "sessions", StringComparison.OrdinalIgnoreCase))
+                archive = Path.Combine(Path.GetDirectoryName(directory), "archived_sessions");
         }
 
-        public void Refresh(DateTimeOffset now)
+        public void Refresh(DateTimeOffset now, bool loadHistory = false)
         {
-            var cutoff = now.AddDays(-28);
+            includeHistory |= loadHistory;
+            var cutoff = includeHistory ? now.AddYears(-1) : now.AddDays(-28);
             var activeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool changed = false;
-            if (Directory.Exists(directory))
+            foreach (string source in new[] { directory, includeHistory ? archive : null })
             {
-                foreach (string path in Directory.EnumerateFiles(directory, "rollout-*.jsonl", SearchOption.AllDirectories))
+                if (!Directory.Exists(source)) continue;
+                foreach (string path in Directory.EnumerateFiles(source, "rollout-*.jsonl", SearchOption.AllDirectories))
                 {
                     var file = new FileInfo(path);
                     if (file.LastWriteTimeUtc < cutoff.UtcDateTime) continue;
@@ -88,7 +98,7 @@ namespace CompactAiUsageBar
                     Session session;
                     if (!sessions.TryGetValue(path, out session))
                     {
-                        session = new Session();
+                        session = new Session { Archived = source == archive };
                         sessions.Add(path, session);
                     }
                     try { changed |= session.Read(file); }
@@ -109,13 +119,39 @@ namespace CompactAiUsageBar
                 activity = sessions.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                     .SelectMany(pair => pair.Value.Rows)
                     .GroupBy(row => new { row.At, row.Ordinal, row.Tokens, row.CompletedTokens,
-                        row.Model, WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
+                        row.Model, row.ChartModel, row.Tool, row.TurnFinished, WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
                         FiveHourReset = row.FiveHour == null ? 0 : row.FiveHour.Reset.UtcTicks,
                         WeeklyUsed = row.Weekly == null ? -1 : row.Weekly.Used,
                         FiveHourUsed = row.FiveHour == null ? -1 : row.FiveHour.Used })
                     .Select(group => group.First())
                     .OrderBy(row => row.At).ThenBy(row => row.Ordinal).ToList();
+                history = null;
             }
+        }
+
+        public int[] Running(DateTimeOffset now)
+        {
+            var counts = new int[2];
+            var cutoff = now.AddMinutes(-30);
+            foreach (var group in sessions.Values.Where(session => !session.Archived)
+                .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase))
+            {
+                var session = group.OrderByDescending(item => item.Modified).First();
+                if (session.Active && session.Modified >= cutoff.UtcDateTime && !session.Guardian)
+                    counts[session.Subagent ? 1 : 0]++;
+            }
+            return counts;
+        }
+
+        public UsageHistory History(DateTimeOffset now)
+        {
+            if (history == null || history.Today != now.LocalDateTime.Date)
+            {
+                var started = sessions.Values.Where(session => session.Subagent && session.Started != default(DateTimeOffset))
+                    .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase).Select(group => group.Min(session => session.Started));
+                history = new UsageHistory(now, activity, started);
+            }
+            return history;
         }
 
         public Snapshot Summarize(DateTimeOffset now, bool weekly)
@@ -194,7 +230,6 @@ namespace CompactAiUsageBar
             private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
             private static readonly Encoding Utf8 = new UTF8Encoding(false);
             public readonly List<Activity> Rows = new List<Activity>();
-            private readonly byte[] buffer = new byte[65536];
             private readonly MemoryStream line = new MemoryStream();
             private bool oversized;
             private long offset;
@@ -202,7 +237,16 @@ namespace CompactAiUsageBar
             private long turnTokens;
             private string turn;
             private string model;
+            private string chartModel;
             private DateTime modified;
+            private string turnActive;
+            public string Id;
+            public bool Subagent;
+            public bool Guardian;
+            public bool Archived;
+            public DateTimeOffset Started;
+            public bool Active { get { return turnActive != null; } }
+            public DateTime Modified { get { return modified; } }
 
             public bool Read(FileInfo file)
             {
@@ -215,25 +259,30 @@ namespace CompactAiUsageBar
                         offset = total = turnTokens = 0;
                         turn = null;
                         model = null;
+                        chartModel = turnActive = Id = null;
+                        Started = default(DateTimeOffset);
+                        Subagent = Guardian = false;
                         line.SetLength(0);
                         oversized = false;
                     }
                     stream.Position = offset;
+                    var buffer = new byte[65536];
                     long remaining = stream.Length - offset;
                     while (remaining > 0)
                     {
                         int count = stream.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
                         if (count == 0) break;
-                        ReadLines(count);
+                        ReadLines(buffer, count);
                         offset += count;
                         remaining -= count;
                     }
                 }
+                if (Id == null) Id = file.FullName;
                 modified = file.LastWriteTimeUtc;
                 return true;
             }
 
-            private void ReadLines(int count)
+            private void ReadLines(byte[] buffer, int count)
             {
                 int start = 0;
                 while (start < count)
@@ -250,6 +299,7 @@ namespace CompactAiUsageBar
                         ReadLine(text);
                     }
                     line.SetLength(0);
+                    if (line.Capacity > 65536) line.Capacity = 65536;
                     oversized = false;
                     start = end + 1;
                 }
@@ -259,7 +309,9 @@ namespace CompactAiUsageBar
             {
                 if (!text.Contains("token_count") && !text.Contains("turn_context") &&
                     !text.Contains("task_complete") && !text.Contains("turn_complete") &&
-                    !text.Contains("task_started") && !text.Contains("turn_started")) return;
+                    !text.Contains("task_started") && !text.Contains("turn_started") &&
+                    !text.Contains("turn_aborted") && !text.Contains("session_meta") &&
+                    !text.Contains("McpToolCall") && !text.Contains("mcpToolCall") && !text.Contains("mcp_tool_call")) return;
 
                 Dictionary<string, object> root;
                 try { root = Json.DeserializeObject(text.TrimStart('\uFEFF')) as Dictionary<string, object>; }
@@ -270,11 +322,25 @@ namespace CompactAiUsageBar
                 string rootType = StringValue(root, "type");
                 string eventType = StringValue(payload, "type");
                 string turnId = StringValue(payload, "turn_id");
+                DateTimeOffset at;
+                if (!DateTimeOffset.TryParse(StringValue(root, "timestamp"), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal, out at)) return;
+                if (rootType == "session_meta")
+                {
+                    Id = StringValue(payload, "id") ?? StringValue(payload, "session_id") ?? Id;
+                    string source = StringValue(payload, "thread_source");
+                    Guardian = source == "guardian_review";
+                    Subagent = source == "subagent" || !Guardian &&
+                        Object(Object(Object(payload, "source"), "subagent"), "thread_spawn") != null;
+                    if (Started == default(DateTimeOffset)) Started = at;
+                    return;
+                }
                 if (rootType == "turn_context")
                 {
                     if (turn != turnId) turnTokens = 0;
                     turn = turnId;
-                    var match = PromptModel.Match(StringValue(payload, "model") ?? "");
+                    chartModel = SafeName(StringValue(payload, "model"));
+                    var match = PromptModel.Match(chartModel ?? "");
                     model = match.Success ? match.Groups[2].Value.ToUpperInvariant() + "-" + match.Groups[1].Value : null;
                     return;
                 }
@@ -282,22 +348,39 @@ namespace CompactAiUsageBar
                 if (eventType == "task_started" || eventType == "turn_started")
                 {
                     turn = turnId;
+                    turnActive = turnId ?? "";
                     turnTokens = 0;
-                    model = null;
+                    model = chartModel = null;
                     return;
                 }
 
-                DateTimeOffset at;
-                if (!DateTimeOffset.TryParse(StringValue(root, "timestamp"), CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal, out at)) return;
-
                 if (eventType == "task_complete" || eventType == "turn_complete")
                 {
-                    if (turnTokens > 0 && model != null && (turn == turnId || turnId == null))
-                        Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Model = model, CompletedTokens = turnTokens });
+                    Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Model = model,
+                        CompletedTokens = turn == turnId || turnId == null ? turnTokens : 0, TurnFinished = !Guardian });
+                    if (turnActive == turnId || turnId == null || turnActive == "") turnActive = null;
                     turn = null;
-                    model = null;
+                    model = chartModel = null;
                     turnTokens = 0;
+                    return;
+                }
+                if (eventType == "turn_aborted")
+                {
+                    if (turnActive == turnId || turnId == null || turnActive == "") turnActive = null;
+                    return;
+                }
+                if (eventType == "item_completed")
+                {
+                    var item = Object(payload, "item");
+                    string kind = StringValue(item, "type");
+                    if (kind != "McpToolCall" && kind != "mcpToolCall" && kind != "mcp_tool_call") return;
+                    string app = SafeName(StringValue(item, "appName"));
+                    string server = SafeName(StringValue(item, "server"));
+                    string tool = SafeName(StringValue(item, "tool"));
+                    if (tool == null) return;
+                    int dot = tool.IndexOf('.');
+                    string group = app ?? (dot > 0 ? tool.Substring(0, dot) : server);
+                    Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Tool = group ?? "MCP" });
                     return;
                 }
                 if (eventType != "token_count") return;
@@ -338,7 +421,14 @@ namespace CompactAiUsageBar
 
                 if (delta > 0 || weekly != null || fiveHour != null)
                     Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Tokens = delta,
-                        Model = model, Weekly = weekly, FiveHour = fiveHour });
+                        Model = model, ChartModel = chartModel, Weekly = weekly, FiveHour = fiveHour });
+            }
+
+            private static string SafeName(string value)
+            {
+                return value != null && value.Length <= 80 && value.All(character =>
+                    char.IsLetterOrDigit(character) || character == '.' || character == '_' || character == '-' || character == ' ')
+                    && value.Trim().Length != 0 ? value.Trim() : null;
             }
 
             private static Quota ReadQuota(Dictionary<string, object> window)
