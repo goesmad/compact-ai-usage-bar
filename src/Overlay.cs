@@ -39,6 +39,7 @@ namespace CompactAiUsageBar
 
         public bool Weekly { get; set; }
         public bool ShowEstimatedPrompts { get; set; }
+        public bool ThreadSounds { get; set; }
         public int? X { get; set; }
         public int? Y { get; set; }
         public bool AnchorRight { get; set; }
@@ -49,6 +50,7 @@ namespace CompactAiUsageBar
         {
             Weekly = true;
             ShowEstimatedPrompts = true;
+            ThreadSounds = true;
             Resets = new[] { new ResetWatch(), new ResetWatch(), new ResetWatch(), new ResetWatch() };
         }
 
@@ -127,6 +129,9 @@ namespace CompactAiUsageBar
         private DateTimeOffset nextCodexCheck;
         private int lastReset = -1;
         private int[] running = new int[2];
+        private long outputRate;
+        private readonly TurnSounds turnSounds = new TurnSounds();
+        private readonly CodexDesktopRequests desktopRequests = new CodexDesktopRequests();
         private StatisticsPanel statistics;
         private UsageHistory history;
         private int awayTicks;
@@ -202,6 +207,11 @@ namespace CompactAiUsageBar
                 accountRefreshRequested = true;
                 await RefreshUsage();
             });
+            var sounds = new ToolStripMenuItem("Thread notification sounds", null, (sender, args) =>
+            {
+                preferences.ThreadSounds = !preferences.ThreadSounds;
+                preferences.Save();
+            });
             var show = new ToolStripMenuItem("Show overlay", null, (sender, args) => ShowFromTray());
             var stats = new ToolStripMenuItem("Statistics", null, (sender, args) =>
             {
@@ -214,7 +224,7 @@ namespace CompactAiUsageBar
                 int index = i;
                 notes.DropDownItems.Add(ResetName(index), null, (sender, args) => EditResetNote(index));
             }
-            target.Items.AddRange(new ToolStripItem[] { window, estimates, refresh, notes, stats, show, new ToolStripSeparator() });
+            target.Items.AddRange(new ToolStripItem[] { window, estimates, sounds, refresh, notes, stats, show, new ToolStripSeparator() });
             if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
             target.Items.Add("Exit", null, (sender, args) =>
             {
@@ -227,6 +237,7 @@ namespace CompactAiUsageBar
                 window.Text = preferences.Weekly ? "Switch to 5H" : "Switch to 7D";
                 window.Visible = CanSwitchWindow;
                 estimates.Checked = preferences.ShowEstimatedPrompts;
+                sounds.Checked = preferences.ThreadSounds;
                 show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
             };
         }
@@ -321,6 +332,8 @@ namespace CompactAiUsageBar
                     Snapshot week = null;
                     Snapshot shortWindow = null;
                     int[] threads = new int[2];
+                    long rate = 0;
+                    TurnSignal signal = TurnSignal.None;
                     UsageHistory stats = null;
                     if (codex || wantsHistory)
                     {
@@ -332,13 +345,17 @@ namespace CompactAiUsageBar
                                 week = log.Summarize(now, true);
                                 shortWindow = log.Summarize(now, false);
                                 threads = log.Running(now);
+                                rate = log.OutputTokensPerSecond(now);
+                                signal = log.TakeSignal();
                             }
                             if (wantsHistory) stats = log.History(now);
                         }
                         catch (IOException) { }
                         catch (UnauthorizedAccessException) { }
                     }
+                    if (codex && desktopRequests.Read(now) && signal < TurnSignal.Input) signal = TurnSignal.Input;
                     return new { Codex = codex, Claude = claude, Week = week, Short = shortWindow, Threads = threads, History = stats,
+                        Rate = rate, Signal = signal,
                         ClaudeQuotas = claude ? UsageSources.ReadClaudeQuotas(now) : new Quota[2],
                         LiveCodex = queryReset || (codex && (queryAccount || !wasCodexOpen)) ? CodexQuotaProbe.Read() : new Quota[2] };
                 });
@@ -348,6 +365,8 @@ namespace CompactAiUsageBar
                 weekly = results.Week;
                 fiveHour = results.Short;
                 running = results.Threads;
+                outputRate = results.Rate;
+                if (preferences.ThreadSounds && results.Signal != TurnSignal.None) turnSounds.Play(results.Signal);
                 if (results.History != null)
                 {
                     history = results.History;
@@ -639,6 +658,12 @@ namespace CompactAiUsageBar
 
         private void AddRunning()
         {
+            if (outputRate > 0)
+            {
+                AddLabel(" / ");
+                Add(Compact(outputRate), Ink, true);
+                AddLabel(" tok/s");
+            }
             if (running[0] == 0 && running[1] == 0) return;
             AddLabel(" / ");
             if (running[0] > 0)
@@ -846,6 +871,7 @@ namespace CompactAiUsageBar
                 edgeTimer.Dispose();
                 hoverTimer.Dispose();
                 activityTimer.Dispose();
+                turnSounds.Dispose();
                 if (statistics != null) statistics.Dispose();
                 tray.Dispose();
                 trayMenu.Dispose();

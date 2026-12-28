@@ -72,6 +72,9 @@ namespace CompactAiUsageBar
         private readonly string directory;
         private readonly string archive;
         private readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>(StringComparer.OrdinalIgnoreCase);
+        private readonly DateTimeOffset observingSince = DateTimeOffset.UtcNow;
+        private readonly List<TurnNotice> notices = new List<TurnNotice>();
+        private readonly Dictionary<string, DateTimeOffset> announced = new Dictionary<string, DateTimeOffset>();
         private List<Activity> activity = new List<Activity>();
         private UsageHistory history;
         private bool includeHistory;
@@ -85,6 +88,11 @@ namespace CompactAiUsageBar
 
         public void Refresh(DateTimeOffset now, bool loadHistory = false)
         {
+            notices.Clear();
+            var noticeCutoff = now.AddSeconds(-30);
+            foreach (string key in announced.Where(pair => pair.Value < noticeCutoff).Select(pair => pair.Key).ToArray())
+                announced.Remove(key);
+            if (noticeCutoff < observingSince) noticeCutoff = observingSince;
             includeHistory |= loadHistory;
             var cutoff = includeHistory ? now.AddYears(-1) : now.AddDays(-28);
             var activeFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -103,7 +111,7 @@ namespace CompactAiUsageBar
                         session = new Session { Archived = source == archive };
                         sessions.Add(path, session);
                     }
-                    try { changed |= session.Read(file); }
+                    try { changed |= session.Read(file, notices, noticeCutoff); }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
                 }
@@ -136,15 +144,46 @@ namespace CompactAiUsageBar
         {
             var counts = new int[2];
             var cutoff = now.AddMinutes(-30);
-            foreach (var group in sessions.Values.Where(session => !session.Archived)
-                .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase))
+            foreach (var session in CurrentSessions())
             {
-                var session = group.OrderByDescending(item => item.LastEventAt).ThenByDescending(item => item.Modified).First();
                 if (session.Active && !session.Guardian &&
                     (session.LastEventAt >= cutoff || session.Modified >= cutoff.UtcDateTime))
                     counts[session.Subagent ? 1 : 0]++;
             }
             return counts;
+        }
+
+        private IEnumerable<Session> CurrentSessions()
+        {
+            return sessions.Values.Where(session => !session.Archived)
+                .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.OrderByDescending(item => item.LastEventAt).ThenByDescending(item => item.Modified).First());
+        }
+
+        public long OutputTokensPerSecond(DateTimeOffset now)
+        {
+            return CurrentSessions().Where(session => session.Active && !session.Guardian)
+                .Sum(session => session.RecentOutput(now.AddSeconds(-10), now)) / 10;
+        }
+
+        public TurnSignal TakeSignal()
+        {
+            var signal = TurnSignal.None;
+            foreach (var notice in notices)
+            {
+                if (announced.ContainsKey(notice.Key)) continue;
+                announced.Add(notice.Key, notice.At);
+                if (notice.Signal > signal) signal = notice.Signal;
+            }
+            notices.Clear();
+            return signal;
+        }
+
+        private sealed class TurnNotice
+        {
+            public string Key;
+            public DateTimeOffset At;
+            public TurnSignal Signal;
         }
 
         public UsageHistory History(DateTimeOffset now)
@@ -241,6 +280,10 @@ namespace CompactAiUsageBar
             private bool oversized;
             private long offset;
             private long total;
+            private long totalOutput;
+            private readonly Queue<KeyValuePair<DateTimeOffset, long>> output = new Queue<KeyValuePair<DateTimeOffset, long>>();
+            private List<TurnNotice> notices;
+            private DateTimeOffset noticeCutoff;
             private long turnTokens;
             private string turn;
             private string model;
@@ -257,18 +300,28 @@ namespace CompactAiUsageBar
             public bool Active { get { return turnActive != null; } }
             public DateTime Modified { get { return modified; } }
 
-            public bool Read(FileInfo file)
+            public long RecentOutput(DateTimeOffset cutoff, DateTimeOffset now)
+            {
+                return output.Where(sample => sample.Key > cutoff && sample.Key <= now).Sum(sample => sample.Value);
+            }
+
+            public bool Read(FileInfo file, List<TurnNotice> pending, DateTimeOffset cutoff)
             {
                 if (file.Length == offset && file.LastWriteTimeUtc == modified) return false;
+                Id = Id ?? file.FullName;
+                notices = pending;
+                noticeCutoff = cutoff;
                 using (var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     if (stream.Length < offset || (stream.Length == offset && file.LastWriteTimeUtc != modified))
                     {
                         Rows.Clear();
-                        offset = total = turnTokens = 0;
+                        offset = total = totalOutput = turnTokens = 0;
+                        output.Clear();
                         turn = null;
                         model = null;
-                        chartModel = turnActive = Id = null;
+                        chartModel = turnActive = null;
+                        Id = file.FullName;
                         Started = default(DateTimeOffset);
                         LastEventAt = default(DateTimeOffset);
                         Subagent = Guardian = false;
@@ -288,7 +341,6 @@ namespace CompactAiUsageBar
                         remaining -= count;
                     }
                 }
-                if (Id == null) Id = file.FullName;
                 modified = file.LastWriteTimeUtc;
                 return true;
             }
@@ -322,7 +374,9 @@ namespace CompactAiUsageBar
                     !text.Contains("task_complete") && !text.Contains("turn_complete") &&
                     !text.Contains("task_started") && !text.Contains("turn_started") &&
                     !text.Contains("turn_aborted") && !text.Contains("session_meta") && !text.Contains("item_completed") &&
-                    !text.Contains("McpToolCall") && !text.Contains("mcpToolCall") && !text.Contains("mcp_tool_call")) return;
+                    !text.Contains("McpToolCall") && !text.Contains("mcpToolCall") && !text.Contains("mcp_tool_call") &&
+                    !text.Contains("request_user_input") && !text.Contains("request_permissions") &&
+                    !text.Contains("approval_request") && !text.Contains("elicitation_request")) return;
 
                 Dictionary<string, object> root;
                 try { root = Json.DeserializeObject(text.TrimStart('\uFEFF')) as Dictionary<string, object>; }
@@ -360,18 +414,39 @@ namespace CompactAiUsageBar
                         Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Model = model, ManualModel = true });
                     return;
                 }
+                if (rootType == "response_item" && eventType == "function_call")
+                {
+                    string name = StringValue(payload, "name") ?? "";
+                    if (name == "request_user_input" || name == "request_permissions" ||
+                        name == "request_user_input_async" || name == "mcp__functions__request_user_input_async")
+                        Notify(TurnSignal.Input, at, StringValue(payload, "call_id"));
+                }
                 if (rootType != "event_msg") return;
+                if (eventType == "request_user_input" || eventType == "request_permissions" ||
+                    eventType == "exec_approval_request" || eventType == "apply_patch_approval_request" ||
+                    eventType == "elicitation_request")
+                    Notify(TurnSignal.Input, at, StringValue(payload, "call_id"));
                 if (eventType == "task_started" || eventType == "turn_started")
                 {
                     turn = turnId;
                     turnActive = turnId ?? "";
                     turnTokens = 0;
+                    output.Clear();
                     model = chartModel = null;
                     return;
                 }
 
                 if (eventType == "task_complete" || eventType == "turn_complete")
                 {
+                    string message = StringValue(payload, "last_agent_message");
+                    object error;
+                    bool failed = payload.TryGetValue("error", out error) && error != null ||
+                        StringValue(payload, "status") == "failed";
+                    bool interrupted = StringValue(payload, "status") == "interrupted";
+                    if (!interrupted)
+                        Notify(failed ? TurnSignal.Error :
+                            (message ?? "").TrimEnd().EndsWith("?", StringComparison.Ordinal) ? TurnSignal.Input :
+                            TurnSignal.Ready, at, turnId);
                     Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Model = model,
                         CompletedTokens = turn == turnId || turnId == null ? turnTokens : 0, TurnFinished = !Guardian });
                     if (turnActive == turnId || turnId == null || turnActive == "") turnActive = null;
@@ -405,6 +480,20 @@ namespace CompactAiUsageBar
                 var totalUsage = Object(info, "total_token_usage");
                 long cumulative = Integer(totalUsage, "total_tokens");
                 var lastUsage = Object(info, "last_token_usage");
+                long lastOutput = Integer(lastUsage, "output_tokens");
+                long outputDelta = lastOutput;
+                if (totalUsage != null)
+                {
+                    long cumulativeOutput = Integer(totalUsage, "output_tokens");
+                    outputDelta = cumulativeOutput >= totalOutput ? cumulativeOutput - totalOutput : lastOutput;
+                    totalOutput = cumulativeOutput;
+                }
+                else totalOutput += lastOutput;
+                if (Active && outputDelta > 0)
+                {
+                    while (output.Count > 0 && output.Peek().Key <= at.AddSeconds(-10)) output.Dequeue();
+                    output.Enqueue(new KeyValuePair<DateTimeOffset, long>(at, outputDelta));
+                }
                 long last = Integer(lastUsage, "total_tokens");
                 long delta = 0;
                 if (totalUsage != null)
@@ -443,6 +532,13 @@ namespace CompactAiUsageBar
                             Integer(lastUsage, "cached_input_tokens"), Integer(lastUsage, "cache_write_input_tokens"),
                             Integer(lastUsage, "output_tokens"), delta) : null,
                         Weekly = weekly, FiveHour = fiveHour });
+            }
+
+            private void Notify(TurnSignal signal, DateTimeOffset at, string id)
+            {
+                if (Archived || Subagent || Guardian || at < noticeCutoff) return;
+                notices.Add(new TurnNotice { Signal = signal, At = at,
+                    Key = signal + "/" + (String.IsNullOrEmpty(id) ? Id + "/" + at.UtcTicks : id) });
             }
 
             private static string SafeName(string value)
