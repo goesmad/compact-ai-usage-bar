@@ -17,7 +17,8 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 ## Controls
 
 - The default window is 7D. Click the bar or use the right-click switch to change between 5H and 7D.
-- Use **Refresh Codex usage** in either right-click menu to fetch the current account quota after a plan change. The bar also queries Codex when it opens and about every five minutes. Codex stays on 7D when the account exposes only a weekly quota.
+- Use **Refresh Codex usage** in either right-click menu to fetch the current account quota after a plan change. The bar also queries Codex when it opens and about every five minutes. When Codex reports a single quota window, the bar uses it automatically and hides the window prefix.
+- Toggle **Show estimated prompts left** in either right-click menu. Hiding estimates also turns off the warning for fewer than five estimated prompts.
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
 - Right-click the bar and choose **Hide to tray** to hide it. Double-click the GM tray icon to restore it.
 - Both right-click menus include a control to switch the usage window and an **Exit** command. In the bar's menu, **Exit** is directly below **Hide to tray**.

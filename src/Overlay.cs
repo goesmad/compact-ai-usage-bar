@@ -38,6 +38,7 @@ namespace CompactAiUsageBar
         private static readonly string FilePath = Path.Combine(LocalData, "CompactAiUsageBar", "settings.json");
 
         public bool Weekly { get; set; }
+        public bool ShowEstimatedPrompts { get; set; }
         public int? X { get; set; }
         public int? Y { get; set; }
         public bool AnchorRight { get; set; }
@@ -47,6 +48,7 @@ namespace CompactAiUsageBar
         public Preferences()
         {
             Weekly = true;
+            ShowEstimatedPrompts = true;
             Resets = new[] { new ResetWatch(), new ResetWatch(), new ResetWatch(), new ResetWatch() };
         }
 
@@ -180,6 +182,12 @@ namespace CompactAiUsageBar
         private void PopulateMenu(ContextMenuStrip target, bool fromTray)
         {
             var window = new ToolStripMenuItem("Switch 5H / 7D", null, (sender, args) => SetWindow(!preferences.Weekly));
+            var estimates = new ToolStripMenuItem("Show estimated prompts left", null, (sender, args) =>
+            {
+                preferences.ShowEstimatedPrompts = !preferences.ShowEstimatedPrompts;
+                preferences.Save();
+                RenderSnapshot();
+            });
             var refresh = new ToolStripMenuItem("Refresh Codex usage", null, async (sender, args) =>
             {
                 accountRefreshRequested = true;
@@ -197,7 +205,7 @@ namespace CompactAiUsageBar
                 int index = i;
                 notes.DropDownItems.Add(ResetName(index), null, (sender, args) => EditResetNote(index));
             }
-            target.Items.AddRange(new ToolStripItem[] { window, refresh, notes, stats, show, new ToolStripSeparator() });
+            target.Items.AddRange(new ToolStripItem[] { window, estimates, refresh, notes, stats, show, new ToolStripSeparator() });
             if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
             target.Items.Add("Exit", null, (sender, args) =>
             {
@@ -208,7 +216,8 @@ namespace CompactAiUsageBar
             target.Opening += (sender, args) =>
             {
                 window.Text = preferences.Weekly ? "Switch to 5H" : "Switch to 7D";
-                window.Enabled = claudeOpen || !CodexWeeklyOnly;
+                window.Enabled = claudeOpen || !CodexSingleWindow;
+                estimates.Checked = preferences.ShowEstimatedPrompts;
                 show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
             };
         }
@@ -398,9 +407,14 @@ namespace CompactAiUsageBar
             get { return codexOpen && confirmedCodex[0] != null && confirmedCodex[1] == null; }
         }
 
+        private bool CodexSingleWindow
+        {
+            get { return codexOpen && ((confirmedCodex[0] == null) != (confirmedCodex[1] == null)); }
+        }
+
         private Quota EffectiveCodexQuota(Snapshot snapshot, int index)
         {
-            if (index == 1 && CodexWeeklyOnly) return null;
+            if (CodexSingleWindow && confirmedCodex[index] == null) return null;
             Quota local = snapshot == null ? null : snapshot.Quota;
             Quota live = confirmedCodex[index];
             if (live == null || (local != null && (snapshot.QuotaObservedAt > liveCodexAt ||
@@ -410,6 +424,7 @@ namespace CompactAiUsageBar
 
         private void SetWindow(bool weeklyWindow)
         {
+            if (CodexSingleWindow && !claudeOpen) return;
             preferences.Weekly = weeklyWindow;
             preferences.Save();
             RenderSnapshot();
@@ -467,12 +482,12 @@ namespace CompactAiUsageBar
         private void RenderSnapshot()
         {
             var now = DateTimeOffset.UtcNow;
-            bool codexWeekly = preferences.Weekly || CodexWeeklyOnly;
+            bool codexWeekly = CodexSingleWindow ? CodexWeeklyOnly : preferences.Weekly;
             var current = codexWeekly ? weekly : fiveHour;
             int index = preferences.Weekly ? 0 : 1;
             var claudeQuota = claudeOpen ? claudeQuotas[index] : null;
             var codexQuota = codexOpen ? EffectiveCodexQuota(current, codexWeekly ? 0 : 1) : null;
-            bool lowPrompts = codexOpen && codexQuota != null && codexQuota.Reset > now &&
+            bool lowPrompts = preferences.ShowEstimatedPrompts && codexOpen && codexQuota != null && codexQuota.Reset > now &&
                 current != null && current.Quota == codexQuota &&
                 current.TodayModels.Exists(model => !model.Pending && model.Count < 5);
             claudeBackground = IsWarning(claudeQuota, now) ? AlertBackground : Color.Black;
@@ -490,8 +505,11 @@ namespace CompactAiUsageBar
             {
                 if (codexOpen)
                 {
-                    Add(codexWeekly ? "7D" : "5H", Color.White, true);
-                    AddLabel(" / ");
+                    if (!CodexSingleWindow)
+                    {
+                        Add(codexWeekly ? "7D" : "5H", Color.White, true);
+                        AddLabel(" / ");
+                    }
                     if (claudeOpen) AddLabel("codex ");
                     AddCodex(current, codexQuota, now);
                 }
@@ -587,7 +605,7 @@ namespace CompactAiUsageBar
             }
             AddQuota(quota, now);
             AddRunning();
-            if (IsCapped(quota) || current == null || current.Quota != quota) return;
+            if (!preferences.ShowEstimatedPrompts || IsCapped(quota) || current == null || current.Quota != quota) return;
             bool first = true;
             foreach (var estimate in current.TodayModels)
             {
