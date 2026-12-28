@@ -16,7 +16,7 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 
 ## Controls
 
-- The default window is 7D. Click the bar or use the right-click switch to change between 5H and 7D.
+- The default window is 7D. When a provider has both windows available, click the bar or use the right-click switch to change between 5H and 7D.
 - Use **Refresh Codex usage** in either right-click menu to fetch the current account quota after a plan change. The bar also queries Codex when it opens and about every five minutes. When Codex reports a single quota window, the bar uses it automatically and hides the window prefix.
 - Toggle **Show estimated prompts left** in either right-click menu. Hiding estimates also turns off the warning for fewer than five estimated prompts.
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
@@ -29,7 +29,7 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 
 ## Codex statistics
 
-The bar shows green running-thread and blue subagent counts while work is in progress. Counts use recent local turn events. A turn with no completion event is dropped after 30 minutes without a log update.
+The bar shows green running-thread and blue subagent counts while work is in progress. Animated dots mark active work. Counts use recent local turn events. A turn with no completion event is dropped after 30 minutes without a log update.
 
 **Usage** shows solid token bars by model for 7D, 31D, or 12M. It also estimates the USD cost of recorded requests that have a token breakdown and a published Standard API rate. The estimate uses 30-minute cache writes and includes long-context pricing. If some tokens are unpriced, the panel shows how many are covered. Tool charges and surcharges are outside this estimate. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
 

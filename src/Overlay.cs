@@ -102,6 +102,8 @@ namespace CompactAiUsageBar
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly System.Windows.Forms.Timer edgeTimer = new System.Windows.Forms.Timer { Interval = 500 };
         private readonly System.Windows.Forms.Timer hoverTimer = new System.Windows.Forms.Timer { Interval = 90 };
+        private readonly System.Windows.Forms.Timer activityTimer = new System.Windows.Forms.Timer { Interval = 350 };
+        private int activityDots = 3;
         private readonly Font label = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         private readonly Font value = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         private readonly List<Part> parts = new List<Part>();
@@ -165,6 +167,11 @@ namespace CompactAiUsageBar
 
             edgeTimer.Tick += (sender, args) => RaiseAtScreenEdge();
             hoverTimer.Tick += (sender, args) => CheckStatisticsHover();
+            activityTimer.Tick += (sender, args) =>
+            {
+                activityDots = activityDots == 1 ? 3 : activityDots - 1;
+                Invalidate();
+            };
             timer.Tick += async (sender, args) => await RefreshUsage();
             Shown += async (sender, args) =>
             {
@@ -216,7 +223,7 @@ namespace CompactAiUsageBar
             target.Opening += (sender, args) =>
             {
                 window.Text = preferences.Weekly ? "Switch to 5H" : "Switch to 7D";
-                window.Enabled = claudeOpen || !CodexSingleWindow;
+                window.Visible = CanSwitchWindow;
                 estimates.Checked = preferences.ShowEstimatedPrompts;
                 show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
             };
@@ -412,6 +419,15 @@ namespace CompactAiUsageBar
             get { return codexOpen && ((confirmedCodex[0] == null) != (confirmedCodex[1] == null)); }
         }
 
+        private bool CanSwitchWindow
+        {
+            get
+            {
+                return (codexOpen && EffectiveCodexQuota(weekly, 0) != null && EffectiveCodexQuota(fiveHour, 1) != null) ||
+                    (claudeOpen && claudeQuotas[0] != null && claudeQuotas[1] != null);
+            }
+        }
+
         private Quota EffectiveCodexQuota(Snapshot snapshot, int index)
         {
             if (CodexSingleWindow && confirmedCodex[index] == null) return null;
@@ -424,7 +440,7 @@ namespace CompactAiUsageBar
 
         private void SetWindow(bool weeklyWindow)
         {
-            if (CodexSingleWindow && !claudeOpen) return;
+            if (!CanSwitchWindow) return;
             preferences.Weekly = weeklyWindow;
             preferences.Save();
             RenderSnapshot();
@@ -485,6 +501,7 @@ namespace CompactAiUsageBar
             bool codexWeekly = CodexSingleWindow ? CodexWeeklyOnly : preferences.Weekly;
             var current = codexWeekly ? weekly : fiveHour;
             int index = preferences.Weekly ? 0 : 1;
+            if (claudeOpen && claudeQuotas[index] == null && claudeQuotas[1 - index] != null) index = 1 - index;
             var claudeQuota = claudeOpen ? claudeQuotas[index] : null;
             var codexQuota = codexOpen ? EffectiveCodexQuota(current, codexWeekly ? 0 : 1) : null;
             bool lowPrompts = preferences.ShowEstimatedPrompts && codexOpen && codexQuota != null && codexQuota.Reset > now &&
@@ -517,7 +534,7 @@ namespace CompactAiUsageBar
                 {
                     if (codexOpen) split = parts.Count;
                     partBackground = claudeBackground;
-                    Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
+                    Add(index == 0 ? "7D" : "5H", Color.White, true);
                     AddLabel(" / ");
                     AddLabel("claude ");
                     if (claudeQuota != null && claudeQuota.Reset > now) AddQuota(claudeQuota, now);
@@ -541,12 +558,14 @@ namespace CompactAiUsageBar
                     }
                     var part = parts[i];
                     part.Left = width - Pixels(5);
-                    part.Width = TextRenderer.MeasureText(graphics, part.Text, part.Font, Size.Empty, TextFlags).Width;
+                    string longestText = part.Animated ? part.Text + "..." : part.Text;
+                    part.Width = TextRenderer.MeasureText(graphics, longestText, part.Font, Size.Empty, TextFlags).Width;
                     width += part.Width;
                 }
             }
             ResizeStrip(width);
             UpdateStripRegion();
+            UpdateActivityAnimation();
             Invalidate();
         }
 
@@ -619,10 +638,10 @@ namespace CompactAiUsageBar
         {
             if (running[0] == 0 && running[1] == 0) return;
             AddLabel(" / ");
-            if (running[0] > 0) Add(running[0].ToString(CultureInfo.InvariantCulture) + " running", Lime, true);
+            if (running[0] > 0) Add(running[0].ToString(CultureInfo.InvariantCulture) + " running", Lime, true, true);
             if (running[0] > 0 && running[1] > 0) AddLabel(" + ");
             if (running[1] > 0)
-                Add(running[1].ToString(CultureInfo.InvariantCulture) + (running[1] == 1 ? " subagent" : " subagents"), Blue, true);
+                Add(running[1].ToString(CultureInfo.InvariantCulture) + (running[1] == 1 ? " subagent" : " subagents"), Blue, true, true);
         }
 
         private void AddQuota(Quota quota, DateTimeOffset now)
@@ -673,10 +692,27 @@ namespace CompactAiUsageBar
             Add(text, LabelInk);
         }
 
-        private void Add(string text, Color color, bool bold = false)
+        private void Add(string text, Color color, bool bold = false, bool animated = false)
         {
             parts.Add(new Part { Text = text, Color = partBackground == AlertBackground ? Color.White : color,
-                Font = bold ? value : label });
+                Font = bold ? value : label, Animated = animated });
+        }
+
+        private void UpdateActivityAnimation()
+        {
+            if (Visible && parts.Exists(part => part.Animated))
+            {
+                if (!activityTimer.Enabled) activityTimer.Start();
+                return;
+            }
+            activityTimer.Stop();
+            activityDots = 3;
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (activityTimer != null && !Disposing && !IsDisposed) UpdateActivityAnimation();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -688,7 +724,8 @@ namespace CompactAiUsageBar
             foreach (Part part in parts)
             {
                 var bounds = new Rectangle(part.Left, 0, part.Width, ClientSize.Height);
-                TextRenderer.DrawText(e.Graphics, part.Text, part.Font, bounds, part.Color, TextFlags);
+                string text = part.Animated ? part.Text + new string('.', activityDots) : part.Text;
+                TextRenderer.DrawText(e.Graphics, text, part.Font, bounds, part.Color, TextFlags);
             }
         }
 
@@ -801,6 +838,7 @@ namespace CompactAiUsageBar
                 timer.Dispose();
                 edgeTimer.Dispose();
                 hoverTimer.Dispose();
+                activityTimer.Dispose();
                 if (statistics != null) statistics.Dispose();
                 tray.Dispose();
                 trayMenu.Dispose();
@@ -839,6 +877,7 @@ namespace CompactAiUsageBar
             public Color Color;
             public Font Font;
             public int Width;
+            public bool Animated;
         }
 
         private static class NativeMethods
