@@ -139,8 +139,9 @@ namespace CompactAiUsageBar
             foreach (var group in sessions.Values.Where(session => !session.Archived)
                 .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase))
             {
-                var session = group.OrderByDescending(item => item.Modified).First();
-                if (session.Active && session.Modified >= cutoff.UtcDateTime && !session.Guardian)
+                var session = group.OrderByDescending(item => item.LastEventAt).ThenByDescending(item => item.Modified).First();
+                if (session.Active && !session.Guardian &&
+                    (session.LastEventAt >= cutoff || session.Modified >= cutoff.UtcDateTime))
                     counts[session.Subagent ? 1 : 0]++;
             }
             return counts;
@@ -252,6 +253,7 @@ namespace CompactAiUsageBar
             public bool Archived;
             private bool manual = true;
             public DateTimeOffset Started;
+            public DateTimeOffset LastEventAt;
             public bool Active { get { return turnActive != null; } }
             public DateTime Modified { get { return modified; } }
 
@@ -268,6 +270,7 @@ namespace CompactAiUsageBar
                         model = null;
                         chartModel = turnActive = Id = null;
                         Started = default(DateTimeOffset);
+                        LastEventAt = default(DateTimeOffset);
                         Subagent = Guardian = false;
                         manual = true;
                         line.SetLength(0);
@@ -318,7 +321,7 @@ namespace CompactAiUsageBar
                 if (!text.Contains("token_count") && !text.Contains("turn_context") &&
                     !text.Contains("task_complete") && !text.Contains("turn_complete") &&
                     !text.Contains("task_started") && !text.Contains("turn_started") &&
-                    !text.Contains("turn_aborted") && !text.Contains("session_meta") &&
+                    !text.Contains("turn_aborted") && !text.Contains("session_meta") && !text.Contains("item_completed") &&
                     !text.Contains("McpToolCall") && !text.Contains("mcpToolCall") && !text.Contains("mcp_tool_call")) return;
 
                 Dictionary<string, object> root;
@@ -333,6 +336,7 @@ namespace CompactAiUsageBar
                 DateTimeOffset at;
                 if (!DateTimeOffset.TryParse(StringValue(root, "timestamp"), CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal, out at)) return;
+                if (at > LastEventAt) LastEventAt = at;
                 if (rootType == "session_meta")
                 {
                     Id = StringValue(payload, "id") ?? StringValue(payload, "session_id") ?? Id;
