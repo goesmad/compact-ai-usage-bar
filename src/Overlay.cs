@@ -38,7 +38,6 @@ namespace CompactAiUsageBar
         private static readonly string FilePath = Path.Combine(LocalData, "CompactAiUsageBar", "settings.json");
 
         public bool Weekly { get; set; }
-        public bool ClaudeEnabled { get; set; }
         public int? X { get; set; }
         public int? Y { get; set; }
         public bool AnchorRight { get; set; }
@@ -48,7 +47,6 @@ namespace CompactAiUsageBar
         public Preferences()
         {
             Weekly = true;
-            ClaudeEnabled = true;
             Resets = new[] { new ResetWatch(), new ResetWatch(), new ResetWatch(), new ResetWatch() };
         }
 
@@ -124,6 +122,11 @@ namespace CompactAiUsageBar
         private UsageHistory history;
         private int awayTicks;
         private bool keepStatisticsOpen;
+        private int claudeStart;
+        private Rectangle providerGap;
+        private int providerRegionWidth;
+        private Color claudeBackground;
+        private Color partBackground;
 
 
         public Overlay(UsageLog log)
@@ -267,7 +270,6 @@ namespace CompactAiUsageBar
         {
             if (busy) return;
             busy = true;
-            bool monitorClaude = true;
             bool wantsHistory = statistics != null && statistics.Visible;
             var checkAt = DateTimeOffset.UtcNow;
             bool queryCodex = checkAt >= nextCodexCheck &&
@@ -284,7 +286,7 @@ namespace CompactAiUsageBar
                 {
                     var now = DateTimeOffset.UtcNow;
                     bool codex = UsageSources.CodexOpen();
-                    bool claude = monitorClaude && UsageSources.ClaudeOpen();
+                    bool claude = UsageSources.ClaudeOpen();
                     Snapshot week = null;
                     Snapshot shortWindow = null;
                     int[] threads = new int[2];
@@ -431,10 +433,15 @@ namespace CompactAiUsageBar
             var codexQuota = codexOpen && current != null ? current.Quota : null;
             if (codexOpen && (codexQuota == null || codexQuota.Reset <= now) && confirmedCodex[index] != null)
                 codexQuota = confirmedCodex[index];
-            bool capped = IsCapped(codexQuota) || IsCapped(claudeQuota);
-            bool lowPrompts = codexOpen && current != null && current.TodayModels.Exists(model => model.Count > 0 && model.Count < 5);
-            BackColor = !capped && (IsWarning(codexQuota, now) || IsWarning(claudeQuota, now) || lowPrompts) ?
-                AlertBackground : Color.Black;
+            bool lowPrompts = codexOpen && codexQuota != null && codexQuota.Reset > now &&
+                current != null && current.Quota == codexQuota &&
+                current.TodayModels.Exists(model => !model.Pending && model.Count < 5);
+            claudeBackground = IsWarning(claudeQuota, now) ? AlertBackground : Color.Black;
+            BackColor = codexOpen
+                ? (!IsCapped(codexQuota) && (IsWarning(codexQuota, now) || lowPrompts) ? AlertBackground : Color.Black)
+                : claudeBackground;
+            partBackground = BackColor;
+            int split = -1;
             parts.Clear();
             if (!codexOpen && !claudeOpen)
             {
@@ -442,34 +449,66 @@ namespace CompactAiUsageBar
             }
             else
             {
-                Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
-                AddLabel(" / ");
                 if (codexOpen)
                 {
+                    Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
+                    AddLabel(" / ");
                     if (claudeOpen) AddLabel("codex ");
                     AddCodex(current, codexQuota, now);
                 }
                 if (claudeOpen)
                 {
-                    if (codexOpen) AddLabel(" / ");
+                    if (codexOpen) split = parts.Count;
+                    partBackground = claudeBackground;
+                    Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
+                    AddLabel(" / ");
                     AddLabel("claude ");
                     if (claudeQuota != null && claudeQuota.Reset > now) AddQuota(claudeQuota, now);
                     else AddLabel("waiting for claude code usage");
                 }
             }
 
-            AccessibleDescription = String.Concat(parts.ConvertAll(part => part.Text));
+            AccessibleDescription = split < 0 ? String.Concat(parts.ConvertAll(part => part.Text)) :
+                String.Concat(parts.GetRange(0, split).ConvertAll(part => part.Text)) + ". " +
+                String.Concat(parts.GetRange(split, parts.Count - split).ConvertAll(part => part.Text));
             int width = Pixels(10);
+            claudeStart = 0;
             using (Graphics graphics = Graphics.FromHwnd(IntPtr.Zero))
             {
-                foreach (Part part in parts)
+                for (int i = 0; i < parts.Count; i++)
                 {
+                    if (i == split)
+                    {
+                        claudeStart = width + Pixels(4);
+                        width = claudeStart + Pixels(10);
+                    }
+                    var part = parts[i];
+                    part.Left = width - Pixels(5);
                     part.Width = TextRenderer.MeasureText(graphics, part.Text, part.Font, Size.Empty, TextFlags).Width;
                     width += part.Width;
                 }
             }
             ResizeStrip(width);
+            UpdateStripRegion();
             Invalidate();
+        }
+
+        private void UpdateStripRegion()
+        {
+            var gap = claudeStart == 0 ? Rectangle.Empty :
+                new Rectangle(claudeStart - Pixels(4), 0, Pixels(4), ClientSize.Height);
+            if (gap == providerGap && (gap.IsEmpty || providerRegionWidth == ClientSize.Width)) return;
+            providerGap = gap;
+            providerRegionWidth = ClientSize.Width;
+            var old = Region;
+            if (claudeStart == 0) Region = null;
+            else
+            {
+                var shape = new Region(new Rectangle(0, 0, claudeStart - Pixels(4), ClientSize.Height));
+                shape.Union(new Rectangle(claudeStart, 0, ClientSize.Width - claudeStart, ClientSize.Height));
+                Region = shape;
+            }
+            if (old != null) old.Dispose();
         }
 
         private static bool IsCapped(Quota quota)
@@ -561,9 +600,14 @@ namespace CompactAiUsageBar
 
         private void AddEstimate(PromptEstimate estimate, Color color, ref bool first)
         {
-            if (estimate == null || estimate.Count <= 0) return;
-            AddLabel((first ? " / " : ", ") + estimate.Model.ToLowerInvariant() + " left ");
-            Add("~" + Compact(estimate.Count), color, true);
+            if (estimate == null || (!estimate.Pending && estimate.Count <= 0)) return;
+            AddLabel((first ? " / " : ", ") + estimate.Model.ToLowerInvariant());
+            if (estimate.Pending) AddLabel(" estimating");
+            else
+            {
+                AddLabel(" left ");
+                Add("~" + Compact(estimate.Count), color, true);
+            }
             first = false;
         }
 
@@ -574,19 +618,20 @@ namespace CompactAiUsageBar
 
         private void Add(string text, Color color, bool bold = false)
         {
-            parts.Add(new Part { Text = text, Color = BackColor == AlertBackground ? Color.White : color,
+            parts.Add(new Part { Text = text, Color = partBackground == AlertBackground ? Color.White : color,
                 Font = bold ? value : label });
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            int left = Pixels(5);
+            if (claudeStart > 0)
+                using (var fill = new SolidBrush(claudeBackground))
+                    e.Graphics.FillRectangle(fill, claudeStart, 0, ClientSize.Width - claudeStart, ClientSize.Height);
             foreach (Part part in parts)
             {
-                var bounds = new Rectangle(left, 0, part.Width, ClientSize.Height);
+                var bounds = new Rectangle(part.Left, 0, part.Width, ClientSize.Height);
                 TextRenderer.DrawText(e.Graphics, part.Text, part.Font, bounds, part.Color, TextFlags);
-                left += part.Width;
             }
         }
 
@@ -732,6 +777,7 @@ namespace CompactAiUsageBar
 
         private sealed class Part
         {
+            public int Left;
             public string Text;
             public Color Color;
             public Font Font;

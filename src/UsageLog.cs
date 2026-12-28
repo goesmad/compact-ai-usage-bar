@@ -25,6 +25,7 @@ namespace CompactAiUsageBar
         public string Tool;
         public bool TurnFinished;
         public bool ManualModel;
+        public decimal? ApiCost;
         public long CompletedTokens;
         public Quota Weekly;
         public Quota FiveHour;
@@ -34,9 +35,6 @@ namespace CompactAiUsageBar
     {
         public Quota Quota;
         public long Tokens;
-        public PromptEstimate Sol;
-        public PromptEstimate Astra;
-        public PromptEstimate Terra;
         public readonly List<PromptEstimate> TodayModels = new List<PromptEstimate>();
     }
 
@@ -44,6 +42,7 @@ namespace CompactAiUsageBar
     {
         public string Model;
         public long Count;
+        public bool Pending;
     }
 
     // One point of use is the smallest change commonly reported in these logs.
@@ -121,7 +120,8 @@ namespace CompactAiUsageBar
                 activity = sessions.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                     .SelectMany(pair => pair.Value.Rows)
                     .GroupBy(row => new { row.At, row.Ordinal, row.Tokens, row.CompletedTokens,
-                        row.Model, row.ChartModel, row.Tool, row.TurnFinished, row.ManualModel, WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
+                        row.Model, row.ChartModel, row.Tool, row.TurnFinished, row.ManualModel, row.ApiCost,
+                        WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
                         FiveHourReset = row.FiveHour == null ? 0 : row.FiveHour.Reset.UtcTicks,
                         WeeklyUsed = row.Weekly == null ? -1 : row.Weekly.Used,
                         FiveHourUsed = row.FiveHour == null ? -1 : row.FiveHour.Used })
@@ -210,13 +210,10 @@ namespace CompactAiUsageBar
                 if (!estimate.HasValue) continue;
                 if (todayModels.Contains(model.Key))
                     snapshot.TodayModels.Add(new PromptEstimate { Model = model.Key, Count = estimate.Value });
-                if (snapshot.Sol == null && model.Key.StartsWith("SOL-", StringComparison.Ordinal))
-                    snapshot.Sol = new PromptEstimate { Model = model.Key, Count = estimate.Value };
-                if (snapshot.Astra == null && model.Key.StartsWith("ASTRA-", StringComparison.Ordinal))
-                    snapshot.Astra = new PromptEstimate { Model = model.Key, Count = estimate.Value };
-                if (snapshot.Terra == null && model.Key.StartsWith("TERRA-", StringComparison.Ordinal))
-                    snapshot.Terra = new PromptEstimate { Model = model.Key, Count = estimate.Value };
             }
+            foreach (string model in todayModels.OrderBy(name => name, StringComparer.Ordinal))
+                if (!snapshot.TodayModels.Exists(estimate => estimate.Model == model))
+                    snapshot.TodayModels.Add(new PromptEstimate { Model = model, Pending = true });
             return snapshot;
         }
 
@@ -250,6 +247,7 @@ namespace CompactAiUsageBar
             public bool Subagent;
             public bool Guardian;
             public bool Archived;
+            private bool manual = true;
             public DateTimeOffset Started;
             public bool Active { get { return turnActive != null; } }
             public DateTime Modified { get { return modified; } }
@@ -268,6 +266,7 @@ namespace CompactAiUsageBar
                         chartModel = turnActive = Id = null;
                         Started = default(DateTimeOffset);
                         Subagent = Guardian = false;
+                        manual = true;
                         line.SetLength(0);
                         oversized = false;
                     }
@@ -338,6 +337,7 @@ namespace CompactAiUsageBar
                     Guardian = source == "guardian_review";
                     Subagent = source == "subagent" || !Guardian &&
                         Object(Object(Object(payload, "source"), "subagent"), "thread_spawn") != null;
+                    manual = !Guardian && !Subagent && (source == null || source == "user");
                     if (Started == default(DateTimeOffset)) Started = at;
                     return;
                 }
@@ -347,7 +347,10 @@ namespace CompactAiUsageBar
                     turn = turnId;
                     chartModel = SafeName(StringValue(payload, "model"));
                     var match = PromptModel.Match(chartModel ?? "");
-                    model = match.Success ? match.Groups[2].Value.ToUpperInvariant() + "-" + match.Groups[1].Value : null;
+                    model = match.Success ? match.Groups[2].Value.ToUpperInvariant() + "-" + match.Groups[1].Value :
+                        chartModel == "codex-auto-review" ? null : chartModel;
+                    if (model != null && manual)
+                        Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Model = model, ManualModel = true });
                     return;
                 }
                 if (rootType != "event_msg") return;
@@ -394,7 +397,8 @@ namespace CompactAiUsageBar
                 var info = Object(payload, "info");
                 var totalUsage = Object(info, "total_token_usage");
                 long cumulative = Integer(totalUsage, "total_tokens");
-                long last = Integer(Object(info, "last_token_usage"), "total_tokens");
+                var lastUsage = Object(info, "last_token_usage");
+                long last = Integer(lastUsage, "total_tokens");
                 long delta = 0;
                 if (totalUsage != null)
                 {
@@ -427,7 +431,10 @@ namespace CompactAiUsageBar
 
                 if (delta > 0 || weekly != null || fiveHour != null)
                     Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Tokens = delta,
-                        Model = model, ChartModel = chartModel, ManualModel = !Subagent && !Guardian,
+                        Model = model, ChartModel = chartModel, ManualModel = manual,
+                        ApiCost = delta > 0 && last == delta ? ApiPrice.Estimate(chartModel, Integer(lastUsage, "input_tokens"),
+                            Integer(lastUsage, "cached_input_tokens"), Integer(lastUsage, "cache_write_input_tokens"),
+                            Integer(lastUsage, "output_tokens"), delta) : null,
                         Weekly = weekly, FiveHour = fiveHour });
             }
 

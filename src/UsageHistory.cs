@@ -9,6 +9,8 @@ namespace CompactAiUsageBar
         public readonly Dictionary<string, long> Models = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<string, long> Tools = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         public long Tokens;
+        public long PricedTokens;
+        public decimal ApiCost;
         public long Turns;
         public long Subagents;
 
@@ -17,6 +19,11 @@ namespace CompactAiUsageBar
             if (row.Tokens > 0) Increment(Models, row.ChartModel ?? "Unknown model", row.Tokens);
             if (row.Tool != null) Increment(Tools, row.Tool, 1);
             Tokens += row.Tokens;
+            if (row.ApiCost.HasValue)
+            {
+                PricedTokens += row.Tokens;
+                ApiCost += row.ApiCost.Value;
+            }
             if (row.TurnFinished) Turns++;
         }
 
@@ -25,6 +32,8 @@ namespace CompactAiUsageBar
             foreach (var model in bin.Models) Increment(Models, model.Key, model.Value);
             foreach (var tool in bin.Tools) Increment(Tools, tool.Key, tool.Value);
             Tokens += bin.Tokens;
+            PricedTokens += bin.PricedTokens;
+            ApiCost += bin.ApiCost;
             Turns += bin.Turns;
             Subagents += bin.Subagents;
         }

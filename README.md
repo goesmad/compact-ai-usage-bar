@@ -1,6 +1,6 @@
 # Compact AI Usage Bar for Codex and Claude Code
 
-A small, always-on-top Windows usage overlay. See Codex tokens, quota usage and reset times, with rough prompt counts for Sol, Astra and Terra. Optionally add Claude Code quota usage and reset times to the same strip.
+A small, always-on-top Windows usage overlay. See Codex tokens, quota usage and reset times, with rough prompt counts for models used today. Codex and Claude are detected automatically and appear side by side when both are open.
 
 ![Compact AI Usage Bar showing sample Codex usage and Sol, Astra and Terra estimates](assets/screenshot.png)
 
@@ -16,7 +16,7 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 
 ## Controls
 
-- Click the bar to switch between the five-hour and seven-day windows.
+- The default window is 7D. Click the bar or use the right-click switch to change between 5H and 7D.
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
 - Right-click the bar and choose **Hide to tray** to hide it. Double-click the GM tray icon to restore it.
 - Both right-click menus include a control to switch the usage window and an **Exit** command. In the bar's menu, **Exit** is directly below **Hide to tray**.
@@ -29,7 +29,9 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 
 The bar shows green running-thread and blue subagent counts while work is in progress. Counts use recent local turn events. A turn with no completion event is dropped after 30 minutes without a log update.
 
-**Usage** shows solid token bars by model for the last 7 or 31 days, or the last 12 calendar months. **Activity** uses the same range for completed turns, subagents started, and recorded MCP calls by app or server. The charts use the Codex session and archive files on this device. The Claude quota feed does not include that history.
+**Usage** shows solid token bars by model for 7D, 31D, or 12M. It also estimates the USD cost of recorded requests that have a token breakdown and a published Standard API rate. The estimate uses 30-minute cache writes and includes long-context pricing. If some tokens are unpriced, the panel shows how many are covered. Tool charges and surcharges are outside this estimate. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
+
+**Activity** uses the same range for completed turns, subagents started, and recorded MCP calls by app or server. Usage and activity come from local Codex sessions and archives.
 
 ![Attached Usage panel with demo token totals and solid bars stacked by model](assets/statistics.png)
 
@@ -41,9 +43,9 @@ The bar watches a window after it reaches 100% or has a saved note. Keep the app
 
 ## Where the numbers come from
 
-**Codex** is shown while the Codex desktop window is open. The overlay reads JSONL session records from `%USERPROFILE%\.codex\sessions` or the `CODEX_HOME` override. The token total includes cached input recorded by this device. The quota percentage and reset come from the latest matching Codex snapshot. Prompt counts use completed local turns and quota changes for the displayed model version. Models without enough history are omitted.
+**Codex** is shown while the Codex desktop window is open. The overlay reads JSONL session records from `%USERPROFILE%\.codex\sessions` or the `CODEX_HOME` override. The token total includes cached input recorded by this device. The quota percentage and reset come from the latest matching Codex snapshot. Models used in your threads today appear with an estimate once enough data is available. The Codex bar turns red if an estimate falls below five, and zero counts are hidden.
 
-**Claude** is shown while Claude Desktop or Claude Code is running and monitoring is enabled. Quota and reset come from the Claude Code status-line feed. The feed does not report tokens spent in the quota window or equivalent prompt estimates. Desktop detection works without a feed and shows that it is waiting for usage.
+**Claude** is shown while Claude Desktop or Claude Code is running. Quota and reset come from the Claude Code status-line feed. The bar shows a waiting message until the feed supplies quota data.
 
 ### Enable the Claude Code feed
 

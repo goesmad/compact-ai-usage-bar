@@ -177,6 +177,14 @@ namespace CompactAiUsageBar
             int peak = Array.IndexOf(series.Bins, series.Bins.OrderByDescending(bin => bin.Tokens).First());
             Draw(g, Overlay.Compact(series.Total.Tokens), large, TextInk, left, Px(53), Px(150), Px(36));
             Draw(g, "tokens", small, Muted, left, Px(87), Px(140), Px(17));
+            if (series.Total.Tokens > 0)
+            {
+                string price = series.Total.PricedTokens == 0 ? "API estimate unavailable" :
+                    "~" + series.Total.ApiCost.ToString("C2", CultureInfo.GetCultureInfo("en-US")) + " USD at Standard API rates";
+                if (series.Total.PricedTokens > 0 && series.Total.PricedTokens < series.Total.Tokens)
+                    price += " (" + Overlay.Compact(series.Total.PricedTokens) + " tokens priced)";
+                Draw(g, price, small, Muted, left + Px(158), Px(87), right - left - Px(158), Px(17), true);
+            }
             if (series.Total.Tokens == 0)
             {
                 Draw(g, "No tokens recorded in this range.", medium, Muted, left, Px(135), right - left, Px(40));
@@ -189,7 +197,7 @@ namespace CompactAiUsageBar
             if (lumped) models.Add(new KeyValuePair<string, long>("Other models", ranked.Skip(4).Sum(pair => pair.Value)));
             int plotLeft = Px(51);
             int top = Px(113);
-            int bottom = ClientSize.Height - Px(range == HistoryRange.Month ? 106 : 92);
+            int bottom = ClientSize.Height - Px(range == HistoryRange.Year ? 132 : range == HistoryRange.Month ? 106 : 92);
             if (bottom <= top + Px(24)) return;
             int plotWidth = right - plotLeft;
             long max = series.Bins[peak].Tokens;
@@ -229,21 +237,20 @@ namespace CompactAiUsageBar
             for (int i = 0; i <= last; i++)
             {
                 int center = plotLeft + (int)((i + 0.5) * step);
-                string text = range == HistoryRange.Week ? series.Dates[i].ToString("ddd dd-MM", CultureInfo.CurrentCulture) :
-                    range == HistoryRange.Month ? series.Dates[i].ToString("dd-MM", CultureInfo.InvariantCulture) :
-                    series.Dates[i].ToString("MMMM", CultureInfo.CurrentCulture);
                 if (range == HistoryRange.Week)
                 {
                     int x = plotLeft + (int)(i * step);
-                    Draw(g, series.Dates[i].ToString("ddd", CultureInfo.CurrentCulture), small, Muted, x, bottom + Px(3), (int)step, Px(14));
+                    Draw(g, series.Dates[i].ToString("dddd", CultureInfo.CurrentCulture), small, Muted, x, bottom + Px(3), (int)step, Px(14));
                     Draw(g, series.Dates[i].ToString("dd-MM", CultureInfo.InvariantCulture), small, Muted, x, bottom + Px(17), (int)step, Px(14));
                 }
                 else
                 {
+                    string text = range == HistoryRange.Month ? series.Dates[i].ToString("dd-MM", CultureInfo.InvariantCulture) :
+                        series.Dates[i].ToString("MMMM", CultureInfo.CurrentCulture);
                     var state = g.Save();
                     g.TranslateTransform(center, bottom + Px(4));
                     g.RotateTransform(90);
-                    Draw(g, text, small, Muted, 0, -Px(7), Px(78), Px(14));
+                    using (var ink = new SolidBrush(Muted)) g.DrawString(text, small, ink, 0, -Px(7), StringFormat.GenericTypographic);
                     g.Restore(state);
                 }
             }
@@ -252,9 +259,10 @@ namespace CompactAiUsageBar
             for (int i = 0; i < models.Count; i++)
             {
                 int x = left + i % 2 * column;
-                int y = bottom + Px((range == HistoryRange.Month ? 61 : 39) + i / 2 * 15);
+                int y = bottom + Px((range == HistoryRange.Year ? 84 : range == HistoryRange.Month ? 61 : 39) + i / 2 * 15);
                 using (var swatch = new SolidBrush(ModelColors[i])) g.FillRectangle(swatch, x, y + Px(4), Px(7), Px(7));
-                Draw(g, models[i].Key, small, TextInk, x + Px(12), y, column - Px(65), Px(15));
+                Draw(g, models[i].Key == "codex-auto-review" ? "Codex Auto Review" : models[i].Key,
+                    small, TextInk, x + Px(12), y, column - Px(65), Px(15));
                 Draw(g, Overlay.Compact(models[i].Value), small, Muted, x + column - Px(59), y, Px(47), Px(15), true);
             }
         }
