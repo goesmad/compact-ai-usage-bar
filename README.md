@@ -20,7 +20,15 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
 - Right-click the bar and choose **Hide to tray** to hide it. Double-click the GM tray icon to restore it.
 - Both right-click menus offer the same usage-window and Claude controls, and both have **Exit**. In the bar's menu, **Exit** is directly below **Hide to tray**.
-- The bar restores its last position after relaunch. When the displayed quota goes above 90%, the bar turns red with white text.
+- The bar restores its last position after relaunch. From 90% up to 100%, the bar uses a vivid red background with white text. At 100%, it returns to black and highlights the percentage and countdown in red.
+
+![Overlay at 95 percent usage with a red background and white text](assets/reset-warning.png)
+
+## Reset reminders
+
+Open **Reset notes** from the bar or tray menu and choose a provider and quota window. The note stays on this device. When that quota resets, the notification includes the note. Click the notification to reopen it, or use **Copy** in the note editor to paste it into a chat.
+
+The bar watches a window after it reaches 100% or has a saved note. Keep the app running, including in the tray. After the deadline, it continues reading the local feeds and checks Codex through its [read-only rate-limit API](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt) when the desktop CLI is available. The first check starts about five seconds after the deadline, with retries about once a minute for the first 15 minutes. Claude confirmation depends on a fresh status-line update. The bar plays a Windows notification sound when it confirms the reset.
 
 ## Where the numbers come from
 

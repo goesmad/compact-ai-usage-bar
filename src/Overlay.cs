@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Media;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,11 +43,13 @@ namespace CompactAiUsageBar
         public int? Y { get; set; }
         public bool AnchorRight { get; set; }
         public bool AnchorBottom { get; set; }
+        public ResetWatch[] Resets { get; set; }
 
         public Preferences()
         {
             Weekly = true;
             ClaudeEnabled = true;
+            Resets = new[] { new ResetWatch(), new ResetWatch(), new ResetWatch(), new ResetWatch() };
         }
 
         public static Preferences Load()
@@ -54,7 +57,9 @@ namespace CompactAiUsageBar
             try
             {
                 string path = File.Exists(FilePath) ? FilePath : Path.Combine(LocalData, "TokenSpendWatcher", "settings.json");
-                return new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(path)) ?? new Preferences();
+                var saved = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(path));
+                if (saved != null && saved.Resets != null && saved.Resets.Length == 4 &&
+                    Array.TrueForAll(saved.Resets, watch => watch != null)) return saved;
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -82,9 +87,9 @@ namespace CompactAiUsageBar
         private static readonly Color Cyan = Color.FromArgb(21, 239, 255);
         private static readonly Color Lime = Color.FromArgb(66, 255, 45);
         private static readonly Color Amber = Color.FromArgb(255, 189, 47);
-        private static readonly Color Rose = Color.FromArgb(255, 70, 91);
+        private static readonly Color Rose = Color.FromArgb(255, 31, 57);
         private static readonly Color Pink = Color.FromArgb(255, 91, 220);
-        private static readonly Color AlertBackground = Color.FromArgb(188, 23, 45);
+        private static readonly Color AlertBackground = Color.FromArgb(255, 14, 38);
         private const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
 
@@ -109,6 +114,9 @@ namespace CompactAiUsageBar
         private Snapshot weekly;
         private Snapshot fiveHour;
         private Quota[] claudeQuotas = new Quota[2];
+        private readonly Quota[] confirmedCodex = new Quota[2];
+        private DateTimeOffset nextCodexCheck;
+        private int lastReset = -1;
 
 
         public Overlay(UsageLog log)
@@ -138,6 +146,7 @@ namespace CompactAiUsageBar
             PopulateMenu(trayMenu, true);
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += (sender, args) => ShowFromTray();
+            tray.BalloonTipClicked += (sender, args) => { if (lastReset >= 0) EditResetNote(lastReset); };
 
             edgeTimer.Tick += (sender, args) => RaiseAtScreenEdge();
             timer.Tick += async (sender, args) => await RefreshUsage();
@@ -171,7 +180,13 @@ namespace CompactAiUsageBar
                 }
                 await RefreshUsage();
             };
-            target.Items.AddRange(new ToolStripItem[] { week, five, claude, show, new ToolStripSeparator() });
+            var notes = new ToolStripMenuItem("Reset notes");
+            for (int i = 0; i < preferences.Resets.Length; i++)
+            {
+                int index = i;
+                notes.DropDownItems.Add(ResetName(index), null, (sender, args) => EditResetNote(index));
+            }
+            target.Items.AddRange(new ToolStripItem[] { week, five, claude, notes, show, new ToolStripSeparator() });
             if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
             target.Items.Add("Exit", null, (sender, args) =>
             {
@@ -186,6 +201,43 @@ namespace CompactAiUsageBar
                 claude.Checked = preferences.ClaudeEnabled;
                 show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
             };
+        }
+
+        private static string ResetName(int index)
+        {
+            return (index < 2 ? "Codex" : "Claude") + (index % 2 == 0 ? " 7D" : " 5H");
+        }
+
+        private async void EditResetNote(int index)
+        {
+            var watch = preferences.Resets[index];
+            using (var dialog = new Form { Text = ResetName(index) + " reset note", ClientSize = new Size(420, 230),
+                StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false, MinimizeBox = false, TopMost = true, Icon = Icon })
+            {
+                var note = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true,
+                    MaxLength = 4000, Dock = DockStyle.Fill, Text = watch.Note ?? "" };
+                var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38,
+                    FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(3) };
+                var save = new Button { Text = "Save", DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
+                var copy = new Button { Text = "Copy" };
+                copy.Click += (sender, args) =>
+                {
+                    if (note.Text.Length == 0) return;
+                    try { Clipboard.SetText(note.Text); }
+                    catch (ExternalException) { }
+                };
+                buttons.Controls.AddRange(new Control[] { save, cancel, copy });
+                dialog.Controls.Add(note);
+                dialog.Controls.Add(buttons);
+                dialog.CancelButton = cancel;
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                watch.Note = note.Text.Trim();
+                if (watch.Note.Length == 0 && !watch.HitLimit) watch.DueTicks = 0;
+                preferences.Save();
+            }
+            await RefreshUsage();
         }
 
         private void HideToTray()
@@ -217,6 +269,15 @@ namespace CompactAiUsageBar
             if (busy) return;
             busy = true;
             bool monitorClaude = preferences.ClaudeEnabled;
+            var checkAt = DateTimeOffset.UtcNow;
+            bool queryCodex = checkAt >= nextCodexCheck &&
+                (preferences.Resets[0].Due(checkAt.AddSeconds(-5)) || preferences.Resets[1].Due(checkAt.AddSeconds(-5)));
+            if (queryCodex)
+            {
+                var recent = checkAt.AddMinutes(-15);
+                bool overdue = preferences.Resets[0].Due(recent) || preferences.Resets[1].Due(recent);
+                nextCodexCheck = checkAt.AddMinutes(overdue ? 5 : 1);
+            }
             try
             {
                 var results = await Task.Run(() =>
@@ -238,14 +299,16 @@ namespace CompactAiUsageBar
                         catch (UnauthorizedAccessException) { }
                     }
                     return new { Codex = codex, Claude = claude, Week = week, Short = shortWindow,
-                        ClaudeQuotas = claude ? UsageSources.ReadClaudeQuotas(now) : new Quota[2] };
+                        ClaudeQuotas = claude ? UsageSources.ReadClaudeQuotas(now) : new Quota[2],
+                        LiveCodex = queryCodex ? CodexQuotaProbe.Read() : new Quota[2] };
                 });
                 if (IsDisposed) return;
                 codexOpen = results.Codex;
                 claudeOpen = preferences.ClaudeEnabled && results.Claude;
                 weekly = results.Week;
                 fiveHour = results.Short;
-                claudeQuotas = results.ClaudeQuotas;
+                claudeQuotas = claudeOpen ? results.ClaudeQuotas : new Quota[2];
+                CheckResets(results.LiveCodex);
             }
             finally { busy = false; }
 
@@ -254,6 +317,39 @@ namespace CompactAiUsageBar
                 RenderSnapshot();
                 if (!pressed && WindowState == FormWindowState.Normal) KeepOnScreen();
             }
+        }
+
+        private void CheckResets(Quota[] liveCodex)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var notifications = new List<string>();
+            bool changed = false;
+            for (int i = 0; i < preferences.Resets.Length; i++)
+            {
+                var watch = preferences.Resets[i];
+                var local = i == 0 ? (weekly == null ? null : weekly.Quota) :
+                    i == 1 ? (fiveHour == null ? null : fiveHour.Quota) : claudeQuotas[i - 2];
+                long previous = watch.DueTicks;
+                bool wasCapped = watch.HitLimit;
+                bool reset = watch.Observe(local, now, false);
+                if (i < 2 && !reset && watch.Observe(liveCodex[i], now, true))
+                {
+                    confirmedCodex[i] = liveCodex[i];
+                    reset = true;
+                }
+                changed |= previous != watch.DueTicks || wasCapped != watch.HitLimit;
+                if (!reset) continue;
+                lastReset = i;
+                string text = ResetName(i) + " quota reset.";
+                if (!String.IsNullOrWhiteSpace(watch.Note)) text += " " + watch.Note;
+                notifications.Add(text);
+            }
+            if (changed) preferences.Save();
+            if (notifications.Count == 0) return;
+            SystemSounds.Exclamation.Play();
+            string message = String.Join("\n", notifications);
+            if (message.Length > 230) message = message.Substring(0, 227) + "...";
+            tray.ShowBalloonTip(10000, "Usage limit reset", message, ToolTipIcon.Info);
         }
 
         private void SetWindow(bool weeklyWindow)
@@ -316,9 +412,14 @@ namespace CompactAiUsageBar
         {
             var now = DateTimeOffset.UtcNow;
             var current = preferences.Weekly ? weekly : fiveHour;
-            var claudeQuota = claudeOpen ? claudeQuotas[preferences.Weekly ? 0 : 1] : null;
-            BackColor = (codexOpen && AboveThreshold(current == null ? null : current.Quota, now)) ||
-                AboveThreshold(claudeQuota, now) ? AlertBackground : Color.Black;
+            int index = preferences.Weekly ? 0 : 1;
+            var claudeQuota = claudeOpen ? claudeQuotas[index] : null;
+            var codexQuota = codexOpen && current != null ? current.Quota : null;
+            if (codexOpen && (codexQuota == null || codexQuota.Reset <= now) && confirmedCodex[index] != null)
+                codexQuota = confirmedCodex[index];
+            bool capped = IsCapped(codexQuota) || IsCapped(claudeQuota);
+            BackColor = !capped && (IsWarning(codexQuota, now) || IsWarning(claudeQuota, now)) ?
+                AlertBackground : Color.Black;
             parts.Clear();
             if (!codexOpen && !claudeOpen)
             {
@@ -331,7 +432,7 @@ namespace CompactAiUsageBar
                 if (codexOpen)
                 {
                     if (claudeOpen) AddLabel("codex ");
-                    AddCodex(current, now);
+                    AddCodex(current, codexQuota, now);
                 }
                 if (claudeOpen)
                 {
@@ -356,22 +457,41 @@ namespace CompactAiUsageBar
             Invalidate();
         }
 
-        private static bool AboveThreshold(Quota quota, DateTimeOffset now)
+        private static bool IsCapped(Quota quota)
         {
-            return quota != null && quota.Reset > now && quota.Used > 90;
+            return quota != null && quota.Used >= 100;
         }
 
-        private void AddCodex(Snapshot current, DateTimeOffset now)
+        private static bool IsWarning(Quota quota, DateTimeOffset now)
         {
-            Quota quota = current == null ? null : current.Quota;
-            if (quota == null || quota.Reset <= now)
+            return quota != null && quota.Reset > now && quota.Used >= 90 && quota.Used < 100;
+        }
+
+        private void AddCodex(Snapshot current, Quota quota, DateTimeOffset now)
+        {
+            if (quota != null && quota.Reset == DateTimeOffset.MinValue && quota.Used == 0)
             {
-                AddLabel("waiting for codex usage");
+                Add("(0%)", Lime, true);
+                AddLabel(" quota available");
                 return;
             }
-            Add(Compact(current.Tokens), Cyan, true);
-            AddLabel(" tokens spent ");
+            if (quota == null || quota.Reset <= now)
+            {
+                if (IsCapped(quota))
+                {
+                    Add("(100%)", Rose, true);
+                    AddLabel(" checking reset");
+                }
+                else AddLabel("waiting for codex usage");
+                return;
+            }
+            if (current != null && current.Quota == quota)
+            {
+                Add(Compact(current.Tokens), Cyan, true);
+                AddLabel(" tokens spent ");
+            }
             AddQuota(quota, now);
+            if (IsCapped(quota) || current == null || current.Quota != quota) return;
             AddEstimate(current.Sol, Amber);
             AddEstimate(current.Astra, Cyan);
             AddEstimate(current.Terra, Ink);
@@ -380,9 +500,10 @@ namespace CompactAiUsageBar
         private void AddQuota(Quota quota, DateTimeOffset now)
         {
             Color quotaColor = quota.Used >= 90 ? Rose : quota.Used >= 70 ? Color.FromArgb(255, 221, 80) : Lime;
-            Add("(" + quota.Used.ToString("0.#", CultureInfo.InvariantCulture) + "%)", quotaColor, true);
+            string percent = (IsCapped(quota) ? 100 : Math.Min(99.9, quota.Used)).ToString("0.#", CultureInfo.InvariantCulture);
+            Add("(" + percent + "%)", quotaColor, true);
             AddLabel(" resets in ");
-            Add(Countdown(quota.Reset - now), Pink, true);
+            Add(Countdown(quota.Reset - now), IsCapped(quota) ? Rose : Pink, true);
         }
 
         private void ResizeStrip(int width)
@@ -408,7 +529,7 @@ namespace CompactAiUsageBar
 
         private void AddEstimate(PromptEstimate estimate, Color color)
         {
-            if (estimate == null) return;
+            if (estimate == null || estimate.Count <= 0) return;
             AddLabel(" / " + estimate.Model.ToLowerInvariant() + " left ");
             Add("~" + Compact(estimate.Count), color, true);
         }
