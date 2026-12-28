@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace CompactAiUsageBar
 {
-    internal sealed class StatisticsPanel : Form
+    internal sealed class StatisticsPanel : TrayWindow
     {
         private static readonly Color Surface = Color.FromArgb(17, 18, 20);
         private static readonly Color Rule = Color.FromArgb(48, 50, 55);
@@ -45,7 +45,6 @@ namespace CompactAiUsageBar
             ForeColor = TextInk;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            ShowInTaskbar = false;
             DoubleBuffered = true;
             ClientSize = new Size(Px(568), Px(325));
 

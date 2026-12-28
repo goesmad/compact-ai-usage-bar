@@ -83,7 +83,7 @@ namespace CompactAiUsageBar
         }
     }
 
-    internal sealed class Overlay : Form
+    internal sealed class Overlay : TrayWindow
     {
         private static readonly Color Ink = Color.FromArgb(248, 249, 250);
         private static readonly Color LabelInk = Color.FromArgb(199, 199, 199);
@@ -152,7 +152,6 @@ namespace CompactAiUsageBar
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
-            ShowInTaskbar = true;
             TopMost = true;
             DoubleBuffered = true;
             BackColor = Color.Black;
@@ -258,7 +257,7 @@ namespace CompactAiUsageBar
         private async void EditResetNote(int index)
         {
             var watch = preferences.Resets[index];
-            using (var dialog = new Form { Text = ResetName(index) + " reset note", ClientSize = new Size(420, 230),
+            using (var dialog = new TrayWindow { Text = ResetName(index) + " reset note", ClientSize = new Size(420, 230),
                 StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false, MinimizeBox = false, TopMost = true, Icon = Icon })
             {

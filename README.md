@@ -22,7 +22,7 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 - Turn on **Show token speed** in either right-click menu to see the Codex output rate. It is off by default and the bar remembers your choice.
 - **Thread notification sounds** is on by default. Toggle it from the bar or tray menu. The bar still plays thread sounds while hidden in the tray.
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
-- Right-click the bar and choose **Hide to tray** to hide it. Double-click the GM tray icon to restore it.
+- The bar runs without a taskbar button or an Alt+Tab entry. Right-click the bar and choose **Hide to tray** to hide it from the desktop. Double-click the GM tray icon to restore it.
 - Both right-click menus include a control to switch the usage window and an **Exit** command. In the bar's menu, **Exit** is directly below **Hide to tray**.
 - The bar restores its last position after relaunch. From 90% up to 100%, the bar uses a vivid red background with white text. At 100%, it returns to black and highlights the percentage and countdown in red.
 - Hover over the bar to open statistics, or choose **Statistics** from either right-click menu. The panel attaches above a bottom-docked bar. Move away to dismiss a hover panel, or press Escape after opening it from the menu.
