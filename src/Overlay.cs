@@ -115,6 +115,9 @@ namespace CompactAiUsageBar
         private Snapshot fiveHour;
         private Quota[] claudeQuotas = new Quota[2];
         private readonly Quota[] confirmedCodex = new Quota[2];
+        private DateTimeOffset liveCodexAt;
+        private DateTimeOffset nextAccountCheck;
+        private bool accountRefreshRequested;
         private DateTimeOffset nextCodexCheck;
         private int lastReset = -1;
         private int[] running = new int[2];
@@ -177,6 +180,11 @@ namespace CompactAiUsageBar
         private void PopulateMenu(ContextMenuStrip target, bool fromTray)
         {
             var window = new ToolStripMenuItem("Switch 5H / 7D", null, (sender, args) => SetWindow(!preferences.Weekly));
+            var refresh = new ToolStripMenuItem("Refresh Codex usage", null, async (sender, args) =>
+            {
+                accountRefreshRequested = true;
+                await RefreshUsage();
+            });
             var show = new ToolStripMenuItem("Show overlay", null, (sender, args) => ShowFromTray());
             var stats = new ToolStripMenuItem("Statistics", null, (sender, args) =>
             {
@@ -189,7 +197,7 @@ namespace CompactAiUsageBar
                 int index = i;
                 notes.DropDownItems.Add(ResetName(index), null, (sender, args) => EditResetNote(index));
             }
-            target.Items.AddRange(new ToolStripItem[] { window, notes, stats, show, new ToolStripSeparator() });
+            target.Items.AddRange(new ToolStripItem[] { window, refresh, notes, stats, show, new ToolStripSeparator() });
             if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
             target.Items.Add("Exit", null, (sender, args) =>
             {
@@ -200,6 +208,7 @@ namespace CompactAiUsageBar
             target.Opening += (sender, args) =>
             {
                 window.Text = preferences.Weekly ? "Switch to 5H" : "Switch to 7D";
+                window.Enabled = claudeOpen || !CodexWeeklyOnly;
                 show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
             };
         }
@@ -270,11 +279,15 @@ namespace CompactAiUsageBar
         {
             if (busy) return;
             busy = true;
+            bool wasCodexOpen = codexOpen;
             bool wantsHistory = statistics != null && statistics.Visible;
             var checkAt = DateTimeOffset.UtcNow;
-            bool queryCodex = checkAt >= nextCodexCheck &&
+            bool queryReset = checkAt >= nextCodexCheck &&
                 (preferences.Resets[0].Due(checkAt.AddSeconds(-5)) || preferences.Resets[1].Due(checkAt.AddSeconds(-5)));
-            if (queryCodex)
+            bool queryAccount = accountRefreshRequested || checkAt >= nextAccountCheck;
+            accountRefreshRequested = false;
+            if (queryAccount || queryReset) nextAccountCheck = checkAt.AddMinutes(5);
+            if (queryReset)
             {
                 var recent = checkAt.AddMinutes(-15);
                 bool overdue = preferences.Resets[0].Due(recent) || preferences.Resets[1].Due(recent);
@@ -309,7 +322,7 @@ namespace CompactAiUsageBar
                     }
                     return new { Codex = codex, Claude = claude, Week = week, Short = shortWindow, Threads = threads, History = stats,
                         ClaudeQuotas = claude ? UsageSources.ReadClaudeQuotas(now) : new Quota[2],
-                        LiveCodex = queryCodex ? CodexQuotaProbe.Read() : new Quota[2] };
+                        LiveCodex = queryReset || (codex && (queryAccount || !wasCodexOpen)) ? CodexQuotaProbe.Read() : new Quota[2] };
                 });
                 if (IsDisposed) return;
                 codexOpen = results.Codex;
@@ -323,6 +336,11 @@ namespace CompactAiUsageBar
                     if (statistics != null) statistics.SetHistory(history);
                 }
                 claudeQuotas = claudeOpen ? results.ClaudeQuotas : new Quota[2];
+                if (results.LiveCodex[0] != null || results.LiveCodex[1] != null)
+                {
+                    liveCodexAt = checkAt;
+                    Array.Copy(results.LiveCodex, confirmedCodex, confirmedCodex.Length);
+                }
                 CheckResets(results.LiveCodex);
             }
             finally { busy = false; }
@@ -343,8 +361,15 @@ namespace CompactAiUsageBar
             for (int i = 0; i < preferences.Resets.Length; i++)
             {
                 var watch = preferences.Resets[i];
-                var local = i == 0 ? (weekly == null ? null : weekly.Quota) :
-                    i == 1 ? (fiveHour == null ? null : fiveHour.Quota) : claudeQuotas[i - 2];
+                if (i == 1 && liveCodex[0] != null && liveCodex[1] == null)
+                {
+                    changed |= watch.DueTicks != 0 || watch.HitLimit;
+                    watch.DueTicks = 0;
+                    watch.HitLimit = false;
+                    continue;
+                }
+                var local = i == 0 ? EffectiveCodexQuota(weekly, 0) :
+                    i == 1 ? EffectiveCodexQuota(fiveHour, 1) : claudeQuotas[i - 2];
                 long previous = watch.DueTicks;
                 bool wasCapped = watch.HitLimit;
                 bool reset = watch.Observe(local, now, false);
@@ -366,6 +391,21 @@ namespace CompactAiUsageBar
             string message = String.Join("\n", notifications);
             if (message.Length > 230) message = message.Substring(0, 227) + "...";
             tray.ShowBalloonTip(10000, "Usage limit reset", message, ToolTipIcon.Info);
+        }
+
+        private bool CodexWeeklyOnly
+        {
+            get { return codexOpen && confirmedCodex[0] != null && confirmedCodex[1] == null; }
+        }
+
+        private Quota EffectiveCodexQuota(Snapshot snapshot, int index)
+        {
+            if (index == 1 && CodexWeeklyOnly) return null;
+            Quota local = snapshot == null ? null : snapshot.Quota;
+            Quota live = confirmedCodex[index];
+            if (live == null || (local != null && (snapshot.QuotaObservedAt > liveCodexAt ||
+                (local.Reset == live.Reset && local.Used == live.Used)))) return local;
+            return live;
         }
 
         private void SetWindow(bool weeklyWindow)
@@ -427,12 +467,11 @@ namespace CompactAiUsageBar
         private void RenderSnapshot()
         {
             var now = DateTimeOffset.UtcNow;
-            var current = preferences.Weekly ? weekly : fiveHour;
+            bool codexWeekly = preferences.Weekly || CodexWeeklyOnly;
+            var current = codexWeekly ? weekly : fiveHour;
             int index = preferences.Weekly ? 0 : 1;
             var claudeQuota = claudeOpen ? claudeQuotas[index] : null;
-            var codexQuota = codexOpen && current != null ? current.Quota : null;
-            if (codexOpen && (codexQuota == null || codexQuota.Reset <= now) && confirmedCodex[index] != null)
-                codexQuota = confirmedCodex[index];
+            var codexQuota = codexOpen ? EffectiveCodexQuota(current, codexWeekly ? 0 : 1) : null;
             bool lowPrompts = codexOpen && codexQuota != null && codexQuota.Reset > now &&
                 current != null && current.Quota == codexQuota &&
                 current.TodayModels.Exists(model => !model.Pending && model.Count < 5);
@@ -451,7 +490,7 @@ namespace CompactAiUsageBar
             {
                 if (codexOpen)
                 {
-                    Add(preferences.Weekly ? "7D" : "5H", Color.White, true);
+                    Add(codexWeekly ? "7D" : "5H", Color.White, true);
                     AddLabel(" / ");
                     if (claudeOpen) AddLabel("codex ");
                     AddCodex(current, codexQuota, now);

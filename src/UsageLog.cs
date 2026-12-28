@@ -34,6 +34,7 @@ namespace CompactAiUsageBar
     internal sealed class Snapshot
     {
         public Quota Quota;
+        public DateTimeOffset QuotaObservedAt;
         public long Tokens;
         public readonly List<PromptEstimate> TodayModels = new List<PromptEstimate>();
     }
@@ -163,6 +164,7 @@ namespace CompactAiUsageBar
             var calibration = new Dictionary<string, Calibration>(StringComparer.Ordinal);
             var todayModels = new HashSet<string>(StringComparer.Ordinal);
             Quota latest = null;
+            DateTimeOffset latestAt = default(DateTimeOffset);
             string intervalModel = null;
             double intervalTokens = 0;
 
@@ -194,11 +196,12 @@ namespace CompactAiUsageBar
                     model.Tokens += intervalTokens;
                 }
                 latest = next;
+                latestAt = row.At;
                 intervalModel = null;
                 intervalTokens = 0;
             }
 
-            var snapshot = new Snapshot { Quota = latest };
+            var snapshot = new Snapshot { Quota = latest, QuotaObservedAt = latestAt };
             if (latest == null || latest.Reset <= now) return snapshot;
 
             DateTimeOffset start = latest.Reset.AddMinutes(-minutes);
