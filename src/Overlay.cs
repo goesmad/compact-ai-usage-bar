@@ -39,6 +39,7 @@ namespace CompactAiUsageBar
 
         public bool Weekly { get; set; }
         public bool ShowEstimatedPrompts { get; set; }
+        public bool ShowTokenSpeed { get; set; }
         public bool ThreadSounds { get; set; }
         public int? X { get; set; }
         public int? Y { get; set; }
@@ -207,6 +208,12 @@ namespace CompactAiUsageBar
                 accountRefreshRequested = true;
                 await RefreshUsage();
             });
+            var speed = new ToolStripMenuItem("Show token speed", null, (sender, args) =>
+            {
+                preferences.ShowTokenSpeed = !preferences.ShowTokenSpeed;
+                preferences.Save();
+                RenderSnapshot();
+            });
             var sounds = new ToolStripMenuItem("Thread notification sounds", null, (sender, args) =>
             {
                 preferences.ThreadSounds = !preferences.ThreadSounds;
@@ -224,7 +231,7 @@ namespace CompactAiUsageBar
                 int index = i;
                 notes.DropDownItems.Add(ResetName(index), null, (sender, args) => EditResetNote(index));
             }
-            target.Items.AddRange(new ToolStripItem[] { window, estimates, sounds, refresh, notes, stats, show, new ToolStripSeparator() });
+            target.Items.AddRange(new ToolStripItem[] { window, estimates, speed, sounds, refresh, notes, stats, show, new ToolStripSeparator() });
             if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
             target.Items.Add("Exit", null, (sender, args) =>
             {
@@ -237,6 +244,7 @@ namespace CompactAiUsageBar
                 window.Text = preferences.Weekly ? "Switch to 5H" : "Switch to 7D";
                 window.Visible = CanSwitchWindow;
                 estimates.Checked = preferences.ShowEstimatedPrompts;
+                speed.Checked = preferences.ShowTokenSpeed;
                 sounds.Checked = preferences.ThreadSounds;
                 show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
             };
@@ -658,7 +666,7 @@ namespace CompactAiUsageBar
 
         private void AddRunning()
         {
-            if (outputRate > 0)
+            if (preferences.ShowTokenSpeed && outputRate > 0)
             {
                 AddLabel(" / ");
                 Add(Compact(outputRate), Ink, true);

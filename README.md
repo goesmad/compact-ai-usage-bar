@@ -2,7 +2,7 @@
 
 A small, always-on-top Windows usage overlay. See Codex tokens, quota usage and reset times, with rough prompt counts for models used today. Codex and Claude are detected automatically and appear side by side when both are open.
 
-![Compact AI Usage Bar showing sample Codex usage, output speed, and prompt estimates](assets/screenshot.png)
+![Compact AI Usage Bar showing sample Codex usage and prompt estimates](assets/screenshot.png)
 
 ## Build and run on Windows
 
@@ -19,6 +19,7 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 - The default window is 7D. When a provider has both windows available, click the bar or use the right-click switch to change between 5H and 7D.
 - Use **Refresh Codex usage** in either right-click menu to fetch the current account quota after a plan change. The bar also queries Codex when it opens and about every five minutes. When Codex reports a single quota window, the bar uses it automatically and hides the window prefix.
 - Toggle **Show estimated prompts left** in either right-click menu. Hiding estimates also turns off the warning for fewer than five estimated prompts.
+- Turn on **Show token speed** in either right-click menu to see the Codex output rate. It is off by default and the bar remembers your choice.
 - **Thread notification sounds** is on by default. Toggle it from the bar or tray menu. The bar still plays thread sounds while hidden in the tray.
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
 - Right-click the bar and choose **Hide to tray** to hide it. Double-click the GM tray icon to restore it.
