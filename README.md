@@ -29,7 +29,9 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 
 ## Codex statistics
 
-The bar shows green running-thread and blue subagent counts while work is in progress. Animated dots mark active work. Counts use recent local turn events and their timestamps. A turn with no completion event is dropped after 30 minutes without a log update.
+Running threads appear in amber, switching to green when the usage percentage turns yellow. Subagents appear in blue. Both counts pulse together from three dots down to one and back. Prompt estimates use white when their accent color is already in use.
+
+Counts use recent local turn events and their timestamps. A turn with no completion event is dropped after 30 minutes without a log update.
 
 **Usage** shows solid token bars by model for 7D, 31D, or 12M. It also estimates the USD cost of recorded requests that have a token breakdown and a published Standard API rate. The estimate uses 30-minute cache writes and includes long-context pricing. If some tokens are unpriced, the panel shows how many are covered. Tool charges and surcharges are outside this estimate. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
 

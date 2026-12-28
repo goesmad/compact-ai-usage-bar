@@ -87,6 +87,7 @@ namespace CompactAiUsageBar
         private static readonly Color Cyan = Color.FromArgb(21, 239, 255);
         private static readonly Color Lime = Color.FromArgb(66, 255, 45);
         private static readonly Color Amber = Color.FromArgb(255, 189, 47);
+        private static readonly Color Yellow = Color.FromArgb(255, 221, 80);
         private static readonly Color Rose = Color.FromArgb(255, 31, 57);
         private static readonly Color Pink = Color.FromArgb(255, 91, 220);
         private static readonly Color Blue = Color.FromArgb(90, 163, 255);
@@ -103,7 +104,8 @@ namespace CompactAiUsageBar
         private readonly System.Windows.Forms.Timer edgeTimer = new System.Windows.Forms.Timer { Interval = 500 };
         private readonly System.Windows.Forms.Timer hoverTimer = new System.Windows.Forms.Timer { Interval = 90 };
         private readonly System.Windows.Forms.Timer activityTimer = new System.Windows.Forms.Timer { Interval = 350 };
-        private int activityDots = 3;
+        private static readonly string[] ActivityFrames = { "...", "..", ".", ".." };
+        private int activityFrame;
         private readonly Font label = new Font("Segoe UI", 8.25f, FontStyle.Regular);
         private readonly Font value = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         private readonly List<Part> parts = new List<Part>();
@@ -169,7 +171,7 @@ namespace CompactAiUsageBar
             hoverTimer.Tick += (sender, args) => CheckStatisticsHover();
             activityTimer.Tick += (sender, args) =>
             {
-                activityDots = activityDots == 1 ? 3 : activityDots - 1;
+                activityFrame = (activityFrame + 1) % ActivityFrames.Length;
                 Invalidate();
             };
             timer.Tick += async (sender, args) => await RefreshUsage();
@@ -630,6 +632,7 @@ namespace CompactAiUsageBar
             {
                 var color = estimate.Model.StartsWith("SOL-", StringComparison.Ordinal) ? Amber :
                     estimate.Model.StartsWith("ASTRA-", StringComparison.Ordinal) ? Cyan : Ink;
+                if (parts.Exists(part => part.Color == color)) color = Ink;
                 AddEstimate(estimate, color, ref first);
             }
         }
@@ -638,15 +641,19 @@ namespace CompactAiUsageBar
         {
             if (running[0] == 0 && running[1] == 0) return;
             AddLabel(" / ");
-            if (running[0] > 0) Add(running[0].ToString(CultureInfo.InvariantCulture) + " running", Lime, true, true);
-            if (running[0] > 0 && running[1] > 0) AddLabel(" + ");
+            if (running[0] > 0)
+            {
+                var color = parts.Exists(part => part.Color == Yellow) ? Lime : Amber;
+                Add(running[0].ToString(CultureInfo.InvariantCulture) + " running", color, true, true);
+            }
+            if (running[0] > 0 && running[1] > 0) AddLabel(" ");
             if (running[1] > 0)
                 Add(running[1].ToString(CultureInfo.InvariantCulture) + (running[1] == 1 ? " subagent" : " subagents"), Blue, true, true);
         }
 
         private void AddQuota(Quota quota, DateTimeOffset now)
         {
-            Color quotaColor = quota.Used >= 90 ? Rose : quota.Used >= 70 ? Color.FromArgb(255, 221, 80) : Lime;
+            Color quotaColor = quota.Used >= 90 ? Rose : quota.Used >= 70 ? Yellow : Lime;
             string percent = (IsCapped(quota) ? 100 : Math.Min(99.9, quota.Used)).ToString("0.#", CultureInfo.InvariantCulture);
             Add("(" + percent + "%)", quotaColor, true);
             AddLabel(" resets in ");
@@ -706,7 +713,7 @@ namespace CompactAiUsageBar
                 return;
             }
             activityTimer.Stop();
-            activityDots = 3;
+            activityFrame = 0;
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -724,7 +731,7 @@ namespace CompactAiUsageBar
             foreach (Part part in parts)
             {
                 var bounds = new Rectangle(part.Left, 0, part.Width, ClientSize.Height);
-                string text = part.Animated ? part.Text + new string('.', activityDots) : part.Text;
+                string text = part.Animated ? part.Text + ActivityFrames[activityFrame] : part.Text;
                 TextRenderer.DrawText(e.Graphics, text, part.Font, bounds, part.Color, TextFlags);
             }
         }
