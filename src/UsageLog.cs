@@ -24,6 +24,7 @@ namespace CompactAiUsageBar
         public string ChartModel;
         public string Tool;
         public bool TurnFinished;
+        public bool ManualModel;
         public long CompletedTokens;
         public Quota Weekly;
         public Quota FiveHour;
@@ -36,6 +37,7 @@ namespace CompactAiUsageBar
         public PromptEstimate Sol;
         public PromptEstimate Astra;
         public PromptEstimate Terra;
+        public readonly List<PromptEstimate> TodayModels = new List<PromptEstimate>();
     }
 
     internal sealed class PromptEstimate
@@ -119,7 +121,7 @@ namespace CompactAiUsageBar
                 activity = sessions.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                     .SelectMany(pair => pair.Value.Rows)
                     .GroupBy(row => new { row.At, row.Ordinal, row.Tokens, row.CompletedTokens,
-                        row.Model, row.ChartModel, row.Tool, row.TurnFinished, WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
+                        row.Model, row.ChartModel, row.Tool, row.TurnFinished, row.ManualModel, WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
                         FiveHourReset = row.FiveHour == null ? 0 : row.FiveHour.Reset.UtcTicks,
                         WeeklyUsed = row.Weekly == null ? -1 : row.Weekly.Used,
                         FiveHourUsed = row.FiveHour == null ? -1 : row.FiveHour.Used })
@@ -159,6 +161,7 @@ namespace CompactAiUsageBar
             int minutes = weekly ? 10080 : 300;
             var cutoff = now.AddDays(-28);
             var calibration = new Dictionary<string, Calibration>(StringComparer.Ordinal);
+            var todayModels = new HashSet<string>(StringComparer.Ordinal);
             Quota latest = null;
             string intervalModel = null;
             double intervalTokens = 0;
@@ -166,6 +169,8 @@ namespace CompactAiUsageBar
             foreach (Activity row in activity)
             {
                 if (row.At < cutoff || row.At > now) continue;
+                if (row.ManualModel && row.Model != null && row.At.LocalDateTime.Date == now.LocalDateTime.Date)
+                    todayModels.Add(row.Model);
                 if (row.CompletedTokens > 0 && row.Model != null)
                 {
                     var model = GetCalibration(calibration, row.Model);
@@ -203,13 +208,14 @@ namespace CompactAiUsageBar
             {
                 var estimate = model.Value.Estimate(remaining);
                 if (!estimate.HasValue) continue;
+                if (todayModels.Contains(model.Key))
+                    snapshot.TodayModels.Add(new PromptEstimate { Model = model.Key, Count = estimate.Value });
                 if (snapshot.Sol == null && model.Key.StartsWith("SOL-", StringComparison.Ordinal))
                     snapshot.Sol = new PromptEstimate { Model = model.Key, Count = estimate.Value };
                 if (snapshot.Astra == null && model.Key.StartsWith("ASTRA-", StringComparison.Ordinal))
                     snapshot.Astra = new PromptEstimate { Model = model.Key, Count = estimate.Value };
                 if (snapshot.Terra == null && model.Key.StartsWith("TERRA-", StringComparison.Ordinal))
                     snapshot.Terra = new PromptEstimate { Model = model.Key, Count = estimate.Value };
-                if (snapshot.Sol != null && snapshot.Astra != null && snapshot.Terra != null) break;
             }
             return snapshot;
         }
@@ -421,7 +427,8 @@ namespace CompactAiUsageBar
 
                 if (delta > 0 || weekly != null || fiveHour != null)
                     Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Tokens = delta,
-                        Model = model, ChartModel = chartModel, Weekly = weekly, FiveHour = fiveHour });
+                        Model = model, ChartModel = chartModel, ManualModel = !Subagent && !Guardian,
+                        Weekly = weekly, FiveHour = fiveHour });
             }
 
             private static string SafeName(string value)

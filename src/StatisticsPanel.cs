@@ -27,10 +27,10 @@ namespace CompactAiUsageBar
         private readonly Font medium = new Font("Segoe UI", 9.5f, FontStyle.Bold);
         private readonly Font large = new Font("Segoe UI", 18f, FontStyle.Bold);
         private readonly Button[] tabs = new Button[2];
-        private readonly Button[] ranges = new Button[4];
+        private readonly Button[] ranges = new Button[3];
         private UsageHistory history;
         private HistorySeries series;
-        private HistoryRange range;
+        private HistoryRange range = HistoryRange.Week;
         private bool activity;
         private bool above;
 
@@ -51,10 +51,10 @@ namespace CompactAiUsageBar
 
             tabs[0] = CreateButton("Usage", () => { activity = false; UpdateSelection(); });
             tabs[1] = CreateButton("Activity", () => { activity = true; UpdateSelection(); });
-            string[] labels = { "Today", "7 days", "31 days", "12 months" };
+            string[] labels = { "7D", "31D", "12M" };
             for (int i = 0; i < labels.Length; i++)
             {
-                var selectedRange = (HistoryRange)i;
+                var selectedRange = (HistoryRange)(i + 1);
                 ranges[i] = CreateButton(labels[i], () =>
                 {
                     range = selectedRange;
@@ -114,7 +114,7 @@ namespace CompactAiUsageBar
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (ranges != null && ranges[3] != null) LayoutButtons();
+            if (ranges != null && ranges[2] != null) LayoutButtons();
         }
 
         private void LayoutButtons()
@@ -124,7 +124,7 @@ namespace CompactAiUsageBar
             int right = ClientSize.Width - Px(13);
             for (int i = ranges.Length - 1; i >= 0; i--)
             {
-                int width = Px(i == 3 ? 73 : 56);
+                int width = Px(56);
                 ranges[i].SetBounds(right - width, Px(9), width, Px(27));
                 right -= width + Px(4);
             }
@@ -133,7 +133,7 @@ namespace CompactAiUsageBar
         private void UpdateSelection()
         {
             for (int i = 0; i < tabs.Length; i++) Mark(tabs[i], (i == 1) == activity);
-            for (int i = 0; i < ranges.Length; i++) Mark(ranges[i], i == (int)range);
+            for (int i = 0; i < ranges.Length; i++) Mark(ranges[i], i + 1 == (int)range);
             AccessibleDescription = series == null ? "Reading local Codex logs" : activity
                 ? (series.Total.Turns == 1 ? "1 completed turn, " : series.Total.Turns + " completed turns, ") +
                     (series.Total.Subagents == 1 ? "1 subagent started, " : series.Total.Subagents + " subagents started, ") +
@@ -189,7 +189,7 @@ namespace CompactAiUsageBar
             if (lumped) models.Add(new KeyValuePair<string, long>("Other models", ranked.Skip(4).Sum(pair => pair.Value)));
             int plotLeft = Px(51);
             int top = Px(113);
-            int bottom = ClientSize.Height - Px(81);
+            int bottom = ClientSize.Height - Px(range == HistoryRange.Month ? 106 : 92);
             if (bottom <= top + Px(24)) return;
             int plotWidth = right - plotLeft;
             long max = series.Bins[peak].Tokens;
@@ -226,19 +226,33 @@ namespace CompactAiUsageBar
             }
 
             int last = series.Bins.Length - 1;
-            foreach (int i in new[] { 0, last / 3, last * 2 / 3, last })
+            for (int i = 0; i <= last; i++)
             {
-                string text = Period(series.Dates[i]);
                 int center = plotLeft + (int)((i + 0.5) * step);
-                int x = Math.Max(plotLeft, Math.Min(right - Px(63), center - Px(28)));
-                Draw(g, text, small, Muted, x, bottom + Px(5), Px(63), Px(15), i == last);
+                string text = range == HistoryRange.Week ? series.Dates[i].ToString("ddd dd-MM", CultureInfo.CurrentCulture) :
+                    range == HistoryRange.Month ? series.Dates[i].ToString("dd-MM", CultureInfo.InvariantCulture) :
+                    series.Dates[i].ToString("MMMM", CultureInfo.CurrentCulture);
+                if (range == HistoryRange.Week)
+                {
+                    int x = plotLeft + (int)(i * step);
+                    Draw(g, series.Dates[i].ToString("ddd", CultureInfo.CurrentCulture), small, Muted, x, bottom + Px(3), (int)step, Px(14));
+                    Draw(g, series.Dates[i].ToString("dd-MM", CultureInfo.InvariantCulture), small, Muted, x, bottom + Px(17), (int)step, Px(14));
+                }
+                else
+                {
+                    var state = g.Save();
+                    g.TranslateTransform(center, bottom + Px(4));
+                    g.RotateTransform(90);
+                    Draw(g, text, small, Muted, 0, -Px(7), Px(78), Px(14));
+                    g.Restore(state);
+                }
             }
 
             int column = (right - left) / 2;
             for (int i = 0; i < models.Count; i++)
             {
                 int x = left + i % 2 * column;
-                int y = bottom + Px(26 + i / 2 * 15);
+                int y = bottom + Px((range == HistoryRange.Month ? 61 : 39) + i / 2 * 15);
                 using (var swatch = new SolidBrush(ModelColors[i])) g.FillRectangle(swatch, x, y + Px(4), Px(7), Px(7));
                 Draw(g, models[i].Key, small, TextInk, x + Px(12), y, column - Px(65), Px(15));
                 Draw(g, Overlay.Compact(models[i].Value), small, Muted, x + column - Px(59), y, Px(47), Px(15), true);

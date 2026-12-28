@@ -19,7 +19,7 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 - Click the bar to switch between the five-hour and seven-day windows.
 - Drag it to snap to a monitor edge. At the physical screen edge the overlay reasserts its topmost position without taking keyboard focus. Windows can still put system surfaces such as the Start menu or the secure desktop above ordinary desktop apps.
 - Right-click the bar and choose **Hide to tray** to hide it. Double-click the GM tray icon to restore it.
-- Both right-click menus offer the same usage-window and Claude controls, and both have **Exit**. In the bar's menu, **Exit** is directly below **Hide to tray**.
+- Both right-click menus include a control to switch the usage window and an **Exit** command. In the bar's menu, **Exit** is directly below **Hide to tray**.
 - The bar restores its last position after relaunch. From 90% up to 100%, the bar uses a vivid red background with white text. At 100%, it returns to black and highlights the percentage and countdown in red.
 - Hover over the bar to open statistics, or choose **Statistics** from either right-click menu. The panel attaches above a bottom-docked bar. Move away to dismiss a hover panel, or press Escape after opening it from the menu.
 
@@ -29,7 +29,7 @@ The build uses the Windows .NET Framework 4.x compiler. Registration adds a Star
 
 The bar shows green running-thread and blue subagent counts while work is in progress. Counts use recent local turn events. A turn with no completion event is dropped after 30 minutes without a log update.
 
-**Usage** shows solid token bars by model for today, the last 7 or 31 days, or the last 12 calendar months. **Activity** uses the same range for completed turns, subagents started, and recorded MCP calls by app or server. The charts use the Codex session and archive files on this device. The Claude quota feed does not include that history.
+**Usage** shows solid token bars by model for the last 7 or 31 days, or the last 12 calendar months. **Activity** uses the same range for completed turns, subagents started, and recorded MCP calls by app or server. The charts use the Codex session and archive files on this device. The Claude quota feed does not include that history.
 
 ![Attached Usage panel with demo token totals and solid bars stacked by model](assets/statistics.png)
 

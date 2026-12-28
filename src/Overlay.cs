@@ -173,33 +173,20 @@ namespace CompactAiUsageBar
 
         private void PopulateMenu(ContextMenuStrip target, bool fromTray)
         {
-            var week = new ToolStripMenuItem("Weekly window", null, (sender, args) => SetWindow(true));
-            var five = new ToolStripMenuItem("Five-hour window", null, (sender, args) => SetWindow(false));
+            var window = new ToolStripMenuItem("Switch 5H / 7D", null, (sender, args) => SetWindow(!preferences.Weekly));
             var show = new ToolStripMenuItem("Show overlay", null, (sender, args) => ShowFromTray());
             var stats = new ToolStripMenuItem("Statistics", null, (sender, args) =>
             {
                 if (!Visible || WindowState == FormWindowState.Minimized) ShowFromTray();
                 OpenStatistics(true);
             });
-            var claude = new ToolStripMenuItem("Monitor Claude") { CheckOnClick = true };
-            claude.Click += async (sender, args) =>
-            {
-                preferences.ClaudeEnabled = claude.Checked;
-                preferences.Save();
-                if (!preferences.ClaudeEnabled)
-                {
-                    claudeOpen = false;
-                    RenderSnapshot();
-                }
-                await RefreshUsage();
-            };
             var notes = new ToolStripMenuItem("Reset notes");
             for (int i = 0; i < preferences.Resets.Length; i++)
             {
                 int index = i;
                 notes.DropDownItems.Add(ResetName(index), null, (sender, args) => EditResetNote(index));
             }
-            target.Items.AddRange(new ToolStripItem[] { week, five, claude, notes, stats, show, new ToolStripSeparator() });
+            target.Items.AddRange(new ToolStripItem[] { window, notes, stats, show, new ToolStripSeparator() });
             if (!fromTray) target.Items.Add("Hide to tray", null, (sender, args) => HideToTray());
             target.Items.Add("Exit", null, (sender, args) =>
             {
@@ -209,9 +196,7 @@ namespace CompactAiUsageBar
             });
             target.Opening += (sender, args) =>
             {
-                week.Checked = preferences.Weekly;
-                five.Checked = !preferences.Weekly;
-                claude.Checked = preferences.ClaudeEnabled;
+                window.Text = preferences.Weekly ? "Switch to 5H" : "Switch to 7D";
                 show.Enabled = !Visible || WindowState == FormWindowState.Minimized;
             };
         }
@@ -282,7 +267,7 @@ namespace CompactAiUsageBar
         {
             if (busy) return;
             busy = true;
-            bool monitorClaude = preferences.ClaudeEnabled;
+            bool monitorClaude = true;
             bool wantsHistory = statistics != null && statistics.Visible;
             var checkAt = DateTimeOffset.UtcNow;
             bool queryCodex = checkAt >= nextCodexCheck &&
@@ -326,7 +311,7 @@ namespace CompactAiUsageBar
                 });
                 if (IsDisposed) return;
                 codexOpen = results.Codex;
-                claudeOpen = preferences.ClaudeEnabled && results.Claude;
+                claudeOpen = results.Claude;
                 weekly = results.Week;
                 fiveHour = results.Short;
                 running = results.Threads;
@@ -447,7 +432,8 @@ namespace CompactAiUsageBar
             if (codexOpen && (codexQuota == null || codexQuota.Reset <= now) && confirmedCodex[index] != null)
                 codexQuota = confirmedCodex[index];
             bool capped = IsCapped(codexQuota) || IsCapped(claudeQuota);
-            BackColor = !capped && (IsWarning(codexQuota, now) || IsWarning(claudeQuota, now)) ?
+            bool lowPrompts = codexOpen && current != null && current.TodayModels.Exists(model => model.Count > 0 && model.Count < 5);
+            BackColor = !capped && (IsWarning(codexQuota, now) || IsWarning(claudeQuota, now) || lowPrompts) ?
                 AlertBackground : Color.Black;
             parts.Clear();
             if (!codexOpen && !claudeOpen)
@@ -525,18 +511,22 @@ namespace CompactAiUsageBar
             AddRunning();
             if (IsCapped(quota) || current == null || current.Quota != quota) return;
             bool first = true;
-            AddEstimate(current.Sol, Amber, ref first);
-            AddEstimate(current.Astra, Cyan, ref first);
-            AddEstimate(current.Terra, Ink, ref first);
+            foreach (var estimate in current.TodayModels)
+            {
+                var color = estimate.Model.StartsWith("SOL-", StringComparison.Ordinal) ? Amber :
+                    estimate.Model.StartsWith("ASTRA-", StringComparison.Ordinal) ? Cyan : Ink;
+                AddEstimate(estimate, color, ref first);
+            }
         }
 
         private void AddRunning()
         {
             if (running[0] == 0 && running[1] == 0) return;
             AddLabel(" / ");
-            Add(running[0].ToString(CultureInfo.InvariantCulture) + " running", Lime, true);
-            AddLabel(" + ");
-            Add(running[1].ToString(CultureInfo.InvariantCulture) + (running[1] == 1 ? " subagent" : " subagents"), Blue, true);
+            if (running[0] > 0) Add(running[0].ToString(CultureInfo.InvariantCulture) + " running", Lime, true);
+            if (running[0] > 0 && running[1] > 0) AddLabel(" + ");
+            if (running[1] > 0)
+                Add(running[1].ToString(CultureInfo.InvariantCulture) + (running[1] == 1 ? " subagent" : " subagents"), Blue, true);
         }
 
         private void AddQuota(Quota quota, DateTimeOffset now)
