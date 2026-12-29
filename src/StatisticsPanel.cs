@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -10,33 +9,52 @@ namespace CompactAiUsageBar
     internal sealed class StatisticsPanel : TrayWindow
     {
         private static readonly Color Surface = Color.FromArgb(17, 18, 20);
-        private static readonly Color Rule = Color.FromArgb(48, 50, 55);
+        private static readonly Color Raised = Color.FromArgb(25, 27, 31);
+        private static readonly Color Rule = Color.FromArgb(55, 59, 66);
         private static readonly Color TextInk = Color.FromArgb(249, 246, 238);
-        private static readonly Color Muted = Color.FromArgb(168, 169, 173);
-        private static readonly Color Gold = Color.FromArgb(255, 170, 53);
+        private static readonly Color Muted = Color.FromArgb(174, 178, 186);
+        private static readonly Color Gold = Color.FromArgb(255, 187, 83);
+        private static readonly Color Blue = Color.FromArgb(123, 194, 255);
         private static readonly Color[] ModelColors =
         {
-            Gold, Color.FromArgb(64, 199, 255), Color.FromArgb(111, 227, 140),
-            Color.FromArgb(236, 147, 252), Color.FromArgb(255, 209, 94)
+            Gold, Blue, Color.FromArgb(129, 210, 165), Color.FromArgb(219, 167, 229), Color.FromArgb(140, 148, 164)
         };
         private const TextFormatFlags DrawFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
             TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
 
         private readonly double scale;
-        private readonly Font small = new Font("Segoe UI", 8.25f);
-        private readonly Font medium = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        private readonly Font large = new Font("Segoe UI", 18f, FontStyle.Bold);
-        private readonly Button[] tabs = new Button[2];
+        private readonly Font small = new Font("Segoe UI", 9f);
+        private readonly Font medium = new Font("Segoe UI", 11f, FontStyle.Bold);
+        private readonly Font large = new Font("Segoe UI", 23f, FontStyle.Bold);
         private readonly Button[] ranges = new Button[3];
+        private readonly Panel viewport;
+        private readonly Panel content;
+        private readonly Panel charts;
+        private readonly Panel tools;
+        private readonly Label agentTitle;
+        private readonly Label prefixLabel;
+        private readonly TextBox prefix;
+        private readonly DataGridView agents;
+        private readonly Label emptyAgents;
+        private readonly Label runLabel;
+        private readonly ComboBox runPicker;
+        private readonly Label ratingLabel;
+        private readonly ComboBox ratingPicker;
+        private readonly Label runDetails;
+        private readonly SubagentRatings ratings;
         private UsageHistory history;
         private HistorySeries series;
         private HistoryRange range = HistoryRange.Week;
-        private bool activity;
+        private bool updatingAgents;
+        private bool loadFailed;
         private bool above;
 
-        public StatisticsPanel(double scale)
+        public StatisticsPanel(double scale) : this(scale, new SubagentRatings()) { }
+
+        internal StatisticsPanel(double scale, SubagentRatings ratings)
         {
             this.scale = scale;
+            this.ratings = ratings;
             AutoScaleMode = AutoScaleMode.None;
             Font = small;
             Text = "Codex statistics";
@@ -46,50 +64,89 @@ namespace CompactAiUsageBar
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             DoubleBuffered = true;
-            ClientSize = new Size(Px(568), Px(325));
 
-            tabs[0] = CreateButton("Usage", () => { activity = false; UpdateSelection(); });
-            tabs[1] = CreateButton("Activity", () => { activity = true; UpdateSelection(); });
             string[] labels = { "7D", "31D", "12M" };
+            string[] periods = { "Last 7 days", "Last 31 days", "Last 12 months" };
             for (int i = 0; i < labels.Length; i++)
             {
                 var selectedRange = (HistoryRange)(i + 1);
-                ranges[i] = CreateButton(labels[i], () =>
+                var button = new Button { Text = labels[i], AccessibleName = periods[i], FlatStyle = FlatStyle.Flat,
+                    UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
+                button.FlatAppearance.MouseOverBackColor = Rule;
+                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(74, 59, 39);
+                button.Click += (sender, args) =>
                 {
+                    if (range == selectedRange) return;
                     range = selectedRange;
-                    series = history == null ? null : history.Series(range);
-                    UpdateSelection();
-                });
+                    UpdateSeries();
+                };
+                ranges[i] = button;
+                Controls.Add(button);
             }
-            LayoutButtons();
-            UpdateSelection();
+
+            viewport = new Panel { AutoScroll = true };
+            content = new Panel();
+            charts = new Panel { AccessibleName = "Usage and activity overview" };
+            charts.Paint += (sender, args) => DrawOverview(args.Graphics);
+            tools = new Panel { AccessibleName = "MCP calls by app or server" };
+            tools.Paint += (sender, args) => DrawTools(args.Graphics);
+            agentTitle = NewLabel("Subagents", medium);
+            prefixLabel = NewLabel("Name prefix", small);
+            prefix = new TextBox { BackColor = Raised, ForeColor = TextInk, BorderStyle = BorderStyle.FixedSingle,
+                AccessibleName = "Filter subagents by name prefix" };
+            prefix.TextChanged += (sender, args) => UpdateAgents();
+            agents = CreateAgentGrid();
+            emptyAgents = NewLabel("", small);
+            emptyAgents.ForeColor = Muted;
+            runLabel = NewLabel("Run", small);
+            runPicker = CreatePicker("Subagent run");
+            runPicker.SelectedIndexChanged += (sender, args) =>
+            {
+                if (!updatingAgents) ShowRun();
+            };
+            ratingLabel = NewLabel("Your rating", small);
+            ratingPicker = CreatePicker("Your rating for the selected subagent run");
+            ratingPicker.Items.AddRange(new[] { "Unrated", "Helpful", "Not helpful" });
+            ratingPicker.SelectionChangeCommitted += (sender, args) => SaveRating();
+            runDetails = NewLabel("", small);
+            runDetails.ForeColor = Muted;
+            runDetails.AutoEllipsis = true;
+            content.Controls.AddRange(new Control[] { charts, agentTitle, prefixLabel, prefix, agents, emptyAgents,
+                runLabel, runPicker, ratingLabel, ratingPicker, runDetails, tools });
+            viewport.Controls.Add(content);
+            Controls.Add(viewport);
+            ClientSize = new Size(Px(864), Px(742));
+            UpdateSeries();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
         public void SetHistory(UsageHistory data)
         {
-            if (ReferenceEquals(history, data)) return;
+            if (runPicker.DroppedDown || ratingPicker.DroppedDown) return;
+            if (ReferenceEquals(history, data) && !loadFailed) return;
             history = data;
-            series = data == null ? null : data.Series(range);
-            UpdateSelection();
+            loadFailed = false;
+            UpdateSeries();
         }
 
-        public Rectangle DockTo(Rectangle bar, Rectangle screen)
+        public void ShowLoadError()
         {
-            int roomAbove = Math.Max(0, bar.Top - screen.Top);
-            int roomBelow = Math.Max(0, screen.Bottom - bar.Bottom);
-            above = roomAbove >= Px(325) || roomAbove > roomBelow;
-            int width = Math.Min(Math.Max(Px(568), bar.Width), screen.Width);
-            int height = Math.Min(Px(325), above ? roomAbove : roomBelow);
-            int x = bar.Left + bar.Width / 2 > screen.Left + screen.Width / 2 ? bar.Right - width : bar.Left;
-            x = Math.Max(screen.Left, Math.Min(screen.Right - width, x));
-            return new Rectangle(x, above ? bar.Top - height : bar.Bottom, width, height);
+            if (history != null || loadFailed) return;
+            loadFailed = true;
+            UpdateSeries();
         }
 
         public void Attach(Rectangle bar, Rectangle screen)
         {
-            var bounds = DockTo(bar, screen);
+            int roomAbove = Math.Max(0, bar.Top - screen.Top);
+            int roomBelow = Math.Max(0, screen.Bottom - bar.Bottom);
+            above = roomAbove >= Px(742) || roomAbove > roomBelow;
+            int width = Math.Min(Math.Max(Px(864), bar.Width), screen.Width);
+            int height = Math.Min(Px(742), above ? roomAbove : roomBelow);
+            int x = bar.Left + bar.Width / 2 > screen.Left + screen.Width / 2 ? bar.Right - width : bar.Left;
+            x = Math.Max(screen.Left, Math.Min(screen.Right - width, x));
+            var bounds = new Rectangle(x, above ? bar.Top - height : bar.Bottom, width, height);
             if (Bounds != bounds) Bounds = bounds;
             Invalidate();
         }
@@ -99,217 +156,457 @@ namespace CompactAiUsageBar
             return (int)Math.Round(units * scale);
         }
 
-        private Button CreateButton(string label, Action selected)
+        private Label NewLabel(string text, Font font)
         {
-            var button = new Button { Text = label, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
-                ForeColor = TextInk, BackColor = Surface, Cursor = Cursors.Hand };
-            button.FlatAppearance.BorderColor = Rule;
-            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(39, 39, 42);
-            button.Click += (sender, args) => selected();
-            Controls.Add(button);
-            return button;
+            return new Label { Text = text, Font = font, ForeColor = TextInk, TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false };
+        }
+
+        private static ComboBox CreatePicker(string name)
+        {
+            var picker = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
+                DrawMode = DrawMode.OwnerDrawFixed, BackColor = Raised, ForeColor = TextInk, AccessibleName = name };
+            picker.DrawItem += (sender, args) =>
+            {
+                bool selected = (args.State & DrawItemState.Selected) != 0;
+                using (var fill = new SolidBrush(selected ? Color.FromArgb(33, 54, 75) : Raised))
+                    args.Graphics.FillRectangle(fill, args.Bounds);
+                if (args.Index >= 0)
+                    Draw(args.Graphics, picker.GetItemText(picker.Items[args.Index]), picker.Font, TextInk,
+                        args.Bounds.X + 3, args.Bounds.Y, args.Bounds.Width - 6, args.Bounds.Height);
+                args.DrawFocusRectangle();
+            };
+            return picker;
+        }
+
+        private DataGridView CreateAgentGrid()
+        {
+            var grid = new DataGridView
+            {
+                AccessibleName = "Subagent statistics", BackgroundColor = Surface, BorderStyle = BorderStyle.FixedSingle,
+                GridColor = Rule, EnableHeadersVisualStyles = false, RowHeadersVisible = false, ReadOnly = true,
+                AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeColumns = false,
+                AllowUserToResizeRows = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, ScrollBars = ScrollBars.Vertical
+            };
+            grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
+            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+            grid.ColumnHeadersHeight = Px(27);
+            grid.RowTemplate.Height = Px(25);
+            grid.DefaultCellStyle.BackColor = Surface;
+            grid.DefaultCellStyle.ForeColor = TextInk;
+            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(33, 54, 75);
+            grid.DefaultCellStyle.SelectionForeColor = TextInk;
+            grid.AlternatingRowsDefaultCellStyle.BackColor = Raised;
+            grid.ColumnHeadersDefaultCellStyle.BackColor = Raised;
+            grid.ColumnHeadersDefaultCellStyle.ForeColor = Muted;
+            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Raised;
+            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = TextInk;
+            grid.ColumnHeadersDefaultCellStyle.Font = small;
+
+            string[] headers = { "Name", "Starts", "Done", "Tokens", "Effort", "Helpful" };
+            int[] weights = { 34, 9, 9, 12, 21, 15 };
+            for (int i = 0; i < headers.Length; i++)
+            {
+                grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = headers[i], FillWeight = weights[i],
+                    MinimumWidth = Px(28), SortMode = DataGridViewColumnSortMode.NotSortable });
+            }
+            for (int i = 0; i < weights.Length; i++) grid.Columns[i].FillWeight = weights[i];
+            grid.Columns[0].DefaultCellStyle.ForeColor = Blue;
+            grid.Columns[5].ToolTipText = "Helpful ratings out of rated runs";
+            grid.CurrentCellChanged += (sender, args) =>
+            {
+                if (!updatingAgents) UpdateRuns(SelectedRunId());
+            };
+            return grid;
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (ranges != null && ranges[2] != null) LayoutButtons();
+            if (viewport != null) LayoutDashboard();
         }
 
-        private void LayoutButtons()
+        private void LayoutDashboard()
         {
-            tabs[0].SetBounds(Px(13), Px(9), Px(63), Px(27));
-            tabs[1].SetBounds(Px(81), Px(9), Px(67), Px(27));
-            int right = ClientSize.Width - Px(13);
+            int width = ClientSize.Width;
+            int right = width - Px(16);
             for (int i = ranges.Length - 1; i >= 0; i--)
             {
-                int width = Px(56);
-                ranges[i].SetBounds(right - width, Px(9), width, Px(27));
-                right -= width + Px(4);
+                int buttonWidth = Px(54);
+                ranges[i].SetBounds(right - buttonWidth, Px(12), buttonWidth, Px(28));
+                right -= buttonWidth + Px(5);
             }
+
+            viewport.SetBounds(0, Px(51), width, Math.Max(0, ClientSize.Height - Px(52)));
+            if (series == null)
+            {
+                content.Size = Size.Empty;
+                viewport.AutoScrollMinSize = Size.Empty;
+                return;
+            }
+
+            int left = Px(18);
+            width = Math.Max(0, width - left * 2 - SystemInformation.VerticalScrollBarWidth);
+            int listHeight = agents.Rows.Count == 0 ? 0 : Px(29 + Math.Min(5, agents.Rows.Count) * 25);
+            int start = Px(289);
+            int detailsY = start + listHeight + Px(9);
+            int toolsY = agents.Rows.Count == 0 ? start + Px(47) : detailsY + Px(66);
+            int toolCount = series.Total.Tools.Count;
+            tools.Height = Px(toolCount == 0 ? 58 : 40 + toolCount * 22);
+            viewport.AutoScrollMinSize = new Size(0, toolsY + tools.Height + Px(13));
+            content.Size = new Size(Math.Max(0, ClientSize.Width - SystemInformation.VerticalScrollBarWidth),
+                viewport.AutoScrollMinSize.Height);
+            charts.SetBounds(left, 0, width, Px(249));
+            agentTitle.SetBounds(left, Px(253), Math.Max(0, width - Px(220)), Px(26));
+            prefixLabel.SetBounds(left + Math.Max(0, width - Px(211)), Px(253), Px(75), Px(26));
+            prefix.SetBounds(left + Math.Max(0, width - Px(132)), Px(255), Px(132), Px(24));
+            agents.SetBounds(left, start, width, listHeight);
+            emptyAgents.SetBounds(left, start, width, Px(27));
+            int pickerWidth = Math.Min(Px(315), Math.Max(0, width - Px(229)));
+            runLabel.SetBounds(left, detailsY, Px(29), Px(24));
+            runPicker.SetBounds(left + Px(34), detailsY, pickerWidth, Px(24));
+            ratingLabel.SetBounds(left + Px(47) + pickerWidth, detailsY, Px(70), Px(24));
+            ratingPicker.SetBounds(left + Px(119) + pickerWidth, detailsY, Px(106), Px(24));
+            runDetails.SetBounds(left, detailsY + Px(29), width, Px(21));
+            tools.SetBounds(left, toolsY, width, tools.Height);
         }
 
-        private void UpdateSelection()
+        private void UpdateSeries()
         {
-            for (int i = 0; i < tabs.Length; i++) Mark(tabs[i], (i == 1) == activity);
-            for (int i = 0; i < ranges.Length; i++) Mark(ranges[i], i + 1 == (int)range);
-            AccessibleDescription = series == null ? "Reading local Codex logs" : activity
-                ? (series.Total.Turns == 1 ? "1 completed turn, " : series.Total.Turns + " completed turns, ") +
-                    (series.Total.Subagents == 1 ? "1 subagent started, " : series.Total.Subagents + " subagents started, ") +
-                    series.Total.Tools.Values.Sum() + " recorded MCP calls"
-                : Overlay.Compact(series.Total.Tokens) + " tokens. " + String.Join(", ",
-                    series.Total.Models.OrderByDescending(pair => pair.Value).Select(pair => pair.Key + " " + Overlay.Compact(pair.Value)));
+            series = history == null ? null : history.Series(range);
+            for (int i = 0; i < ranges.Length; i++)
+            {
+                var button = ranges[i];
+                bool selected = i + 1 == (int)range;
+                button.BackColor = selected ? Color.FromArgb(52, 40, 23) : Surface;
+                button.ForeColor = selected ? Gold : Muted;
+                button.FlatAppearance.BorderColor = selected ? Color.FromArgb(147, 104, 51) : Rule;
+                button.AccessibleDescription = selected ? "Selected" : null;
+            }
+            viewport.Visible = series != null;
+            AccessibleDescription = series == null ? LoadMessage() : String.Format(CultureInfo.CurrentCulture,
+                "{0:N0} tokens, {1:N0} completed turns, {2:N0} subagent starts and {3:N0} MCP calls.",
+                series.Total.Tokens, series.Total.Turns, series.Subagents.Length, series.Total.Tools.Values.Sum());
+            UpdateAgents();
+            charts.Invalidate();
+            tools.Invalidate();
             Invalidate();
         }
 
-        private static void Mark(Button button, bool selected)
+        private string LoadMessage()
         {
-            button.BackColor = selected ? Color.FromArgb(54, 41, 22) : Surface;
-            button.ForeColor = selected ? Gold : Muted;
-            button.FlatAppearance.BorderColor = selected ? Color.FromArgb(128, 89, 39) : Rule;
-            button.AccessibleDescription = selected ? "Selected" : null;
+            return loadFailed ? "Could not read local Codex logs. Retrying..." : "Reading local Codex logs...";
+        }
+
+        private string SelectedRunId()
+        {
+            var current = runPicker.SelectedItem as RunOption;
+            return current == null ? null : current.Usage.Run.Id;
+        }
+
+        private static bool StartsWithPrefix(string name, string query)
+        {
+            return name != null && name.Replace('_', '-').StartsWith(query, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void UpdateAgents()
+        {
+            if (series == null) return;
+            string query = prefix.Text.Trim().Replace('_', '-');
+            var current = agents.CurrentRow;
+            string selectedName = current == null ? null : (string)current.Cells[0].Value;
+            string selectedRun = SelectedRunId();
+            int first = Math.Max(0, agents.FirstDisplayedScrollingRowIndex);
+            var groups = series.Subagents.Where(entry => query.Length == 0 ||
+                    StartsWithPrefix(entry.Run.Name, query) || StartsWithPrefix(entry.Run.Role, query) ||
+                    StartsWithPrefix(entry.Run.Nickname, query))
+                .GroupBy(entry => entry.Run.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.OrderByDescending(entry => entry.Run.Started).ToArray())
+                .OrderByDescending(group => group.Length).ThenByDescending(group => group.Sum(entry => entry.Tokens))
+                .ThenBy(group => group[0].Run.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+
+            updatingAgents = true;
+            agents.SuspendLayout();
+            try
+            {
+                agents.Rows.Clear();
+                foreach (var group in groups)
+                {
+                    string name = group[0].Run.Name;
+                    long tokens = group.Sum(entry => entry.Tokens);
+                    int index = agents.Rows.Add(name, group.Length, group.Count(entry => entry.Run.Completed),
+                        Overlay.Compact(tokens), EffortSummary(group), HelpfulSummary(group));
+                    var row = agents.Rows[index];
+                    row.Tag = group;
+                    row.Cells[0].ToolTipText = name;
+                    row.Cells[3].ToolTipText = tokens.ToString("N0", CultureInfo.CurrentCulture);
+                    row.Cells[4].ToolTipText = (string)row.Cells[4].Value;
+                    if (String.Equals(name, selectedName, StringComparison.OrdinalIgnoreCase)) agents.CurrentCell = row.Cells[0];
+                }
+                bool hasAgents = groups.Length > 0;
+                agents.Visible = hasAgents;
+                emptyAgents.Visible = !hasAgents;
+                emptyAgents.Text = query.Length == 0 ? "No subagents started in this range." : "No subagents match this prefix.";
+                UpdateAgentTitle();
+                LayoutDashboard();
+            }
+            finally
+            {
+                agents.ResumeLayout();
+                updatingAgents = false;
+            }
+            if (first > 0 && agents.DisplayedRowCount(false) > 0)
+                agents.FirstDisplayedScrollingRowIndex = Math.Min(first, groups.Length - 1);
+            UpdateRuns(selectedRun);
+        }
+
+        private void UpdateAgentTitle()
+        {
+            var visible = agents.Rows.Cast<DataGridViewRow>().SelectMany(row => (SubagentUsage[])row.Tag).ToArray();
+            var votes = visible.Select(entry => ratings.Get(entry.Run.Id)).ToArray();
+            int rated = votes.Count(rating => rating.HasValue);
+            string title = "Subagents";
+            if (prefix.Text.Trim().Length > 0) title += "  ·  " + visible.Length + " matching starts";
+            if (rated > 0) title += "  ·  " + votes.Count(rating => rating == true) + " / " + rated + " helpful";
+            agentTitle.Text = title;
+        }
+
+        private static string EffortSummary(SubagentUsage[] group)
+        {
+            return String.Join(", ", group.GroupBy(entry => entry.Run.Effort ?? "Unlogged",
+                    StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(level => level.Count()).ThenBy(level => level.Key)
+                .Select(level => group.Length == 1 ? level.Key : level.Key + " ×" + level.Count()));
+        }
+
+        private string HelpfulSummary(SubagentUsage[] group)
+        {
+            var votes = group.Select(entry => ratings.Get(entry.Run.Id)).ToArray();
+            int rated = votes.Count(rating => rating.HasValue);
+            return rated == 0 ? "Unrated" : votes.Count(rating => rating == true) + " / " + rated;
+        }
+
+        private void UpdateRuns(string previousId)
+        {
+            var row = agents.CurrentRow;
+            var group = row == null ? null : row.Tag as SubagentUsage[];
+            updatingAgents = true;
+            try
+            {
+                runPicker.Items.Clear();
+                if (group != null)
+                {
+                    foreach (var entry in group) runPicker.Items.Add(new RunOption(entry));
+                    int index = Array.FindIndex(group, entry => String.Equals(entry.Run.Id, previousId, StringComparison.OrdinalIgnoreCase));
+                    runPicker.SelectedIndex = Math.Max(0, index);
+                }
+            }
+            finally { updatingAgents = false; }
+            ShowRun();
+        }
+
+        private void ShowRun()
+        {
+            var option = runPicker.SelectedItem as RunOption;
+            bool available = option != null;
+            runLabel.Visible = runPicker.Visible = ratingLabel.Visible = ratingPicker.Visible = runDetails.Visible = available;
+            if (!available) return;
+
+            var run = option.Usage.Run;
+            bool? rating = ratings.Get(run.Id);
+            ratingPicker.SelectedIndex = rating.HasValue ? rating.Value ? 1 : 2 : 0;
+            string[] details = { run.Outcome ?? "No completion recorded", run.Model,
+                run.Effort == null ? null : run.Effort + " effort", option.Usage.Tokens.ToString("N0", CultureInfo.CurrentCulture) + " tokens",
+                run.Role == run.Name ? null : run.Role, run.Nickname == run.Name ? null : run.Nickname };
+            runDetails.Text = String.Join("  ·  ", details.Where(detail => detail != null));
+        }
+
+        private void SaveRating()
+        {
+            string id = SelectedRunId();
+            if (id == null) return;
+            int selected = ratingPicker.SelectedIndex;
+            bool? rating = selected <= 0 ? (bool?)null : selected == 1;
+            if (!ratings.Save(id, rating))
+            {
+                ShowRun();
+                runDetails.Text = "Could not save your rating. Select it again to retry.";
+                return;
+            }
+            var row = agents.CurrentRow;
+            if (row != null) row.Cells[5].Value = HelpfulSummary((SubagentUsage[])row.Tag);
+            UpdateAgentTitle();
+        }
+
+        private sealed class RunOption
+        {
+            public readonly SubagentUsage Usage;
+
+            public RunOption(SubagentUsage usage)
+            {
+                Usage = usage;
+            }
+
+            public override string ToString()
+            {
+                return Usage.Run.Started.LocalDateTime.ToString("MMM d, HH:mm:ss", CultureInfo.CurrentCulture) +
+                    (Usage.Run.Nickname == null ? "" : "  ·  " + Usage.Run.Nickname);
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
             var g = e.Graphics;
-            using (var edge = new Pen(Rule))
-            {
-                int y = above ? ClientSize.Height - 1 : 0;
-                g.DrawLine(edge, 0, y, ClientSize.Width - 1, y);
-                g.DrawLine(edge, Px(13), Px(45), ClientSize.Width - Px(13), Px(45));
-            }
+            Draw(g, Text, medium, TextInk, Px(18), Px(8), ClientSize.Width - Px(201), Px(34));
+            Line(g, Px(18), ClientSize.Width - Px(18), Px(50));
+            Line(g, 0, ClientSize.Width - 1, above ? ClientSize.Height - 1 : 0);
             if (series == null)
-            {
-                Draw(g, "Reading local Codex logs...", medium, Muted, Px(16), Px(62), ClientSize.Width - Px(32), Px(30));
-                return;
-            }
-            if (activity) DrawActivity(g);
-            else DrawUsage(g);
+                Draw(g, LoadMessage(), small, Muted, Px(18), Px(64), ClientSize.Width - Px(36), Px(28));
         }
 
-        private void DrawUsage(Graphics g)
+        private void DrawOverview(Graphics g)
         {
-            int left = Px(16);
-            int right = ClientSize.Width - left;
-            int peak = Array.IndexOf(series.Bins, series.Bins.OrderByDescending(bin => bin.Tokens).First());
-            Draw(g, Overlay.Compact(series.Total.Tokens), large, TextInk, left, Px(53), Px(150), Px(36));
-            Draw(g, "tokens", small, Muted, left, Px(87), Px(140), Px(17));
-            if (series.Total.Tokens > 0)
+            if (series == null) return;
+            int width = charts.ClientSize.Width;
+            var totals = series.Total;
+            int area = width / 4;
+            Metric(g, 0, area, totals.Tokens, "Tokens", Gold);
+            Metric(g, area, area, totals.Turns, "Completed turns", TextInk);
+            Metric(g, area * 2, area, series.Subagents.Length, "Subagent starts", Blue);
+            Metric(g, area * 3, area, totals.Tools.Values.Sum(), "MCP calls", TextInk);
+            Line(g, 0, width, Px(77));
+
+            Draw(g, "Tokens by model", medium, TextInk, 0, Px(85), width / 2, Px(24));
+            if (totals.Tokens == 0)
             {
-                string price = series.Total.PricedTokens == 0 ? "API estimate unavailable" :
-                    "~" + series.Total.ApiCost.ToString("C2", CultureInfo.GetCultureInfo("en-US")) + " USD at Standard API rates";
-                if (series.Total.PricedTokens > 0 && series.Total.PricedTokens < series.Total.Tokens)
-                    price += " (" + Overlay.Compact(series.Total.PricedTokens) + " tokens priced)";
-                Draw(g, price, small, Muted, left + Px(158), Px(87), right - left - Px(158), Px(17), true);
-            }
-            if (series.Total.Tokens == 0)
-            {
-                Draw(g, "No tokens recorded in this range.", medium, Muted, left, Px(135), right - left, Px(40));
+                Draw(g, "No tokens recorded in this range.", small, Muted, 0, Px(119), width, Px(23));
                 return;
             }
 
-            var ranked = series.Total.Models.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
-            var models = ranked.Take(4).ToList();
-            bool lumped = ranked.Length > 4;
-            if (lumped) models.Add(new KeyValuePair<string, long>("Other models", ranked.Skip(4).Sum(pair => pair.Value)));
-            int plotLeft = Px(51);
-            int top = Px(113);
-            int bottom = ClientSize.Height - Px(range == HistoryRange.Year ? 132 : range == HistoryRange.Month ? 106 : 92);
-            if (bottom <= top + Px(24)) return;
-            int plotWidth = right - plotLeft;
-            long max = series.Bins[peak].Tokens;
-            string peakPeriod = Period(series.Dates[peak]);
-            Draw(g, "Peak " + Overlay.Compact(max) + "  " + peakPeriod, small, Muted, right - Px(230), Px(62), Px(230), Px(24), true);
-            using (var grid = new Pen(Rule))
+            string price = totals.PricedTokens == 0 ? "API estimate unavailable" :
+                totals.ApiCost.ToString("C2", CultureInfo.GetCultureInfo("en-US")) + " estimated API cost";
+            if (totals.PricedTokens > 0 && totals.PricedTokens < totals.Tokens)
+                price += "  ·  " + Overlay.Compact(totals.PricedTokens) + " tokens priced";
+            Draw(g, price, small, Muted, width / 2, Px(85), width - width / 2, Px(24), true);
+
+            var ranked = totals.Models.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
+            const string autoReview = "codex-auto-review";
+            var review = ranked.Where(pair => pair.Key == autoReview).ToArray();
+            var models = ranked.Where(pair => pair.Key != autoReview).Take(4 - review.Length).Concat(review).ToArray();
+            bool lumped = ranked.Length > models.Length;
+            int plotLeft = Px(42);
+            int top = Px(115);
+            int bottom = Px(182);
+            int plotWidth = width - plotLeft;
+            if (plotWidth <= 0) return;
+            long max = series.Bins.Max(bin => bin.Tokens);
+            for (int i = 0; i < 3; i++)
             {
-                for (int i = 0; i <= 2; i++)
-                {
-                    int y = top + (bottom - top) * i / 2;
-                    g.DrawLine(grid, plotLeft, y, right, y);
-                    Draw(g, Overlay.Compact(max * (2 - i) / 2), small, Muted, left, y - Px(8), Px(31), Px(16));
-                }
+                int y = top + (bottom - top) * i / 2;
+                Line(g, plotLeft, width, y);
+                Draw(g, Overlay.Compact((long)(max * ((2 - i) / 2.0))), small, Muted, 0, y - Px(8), plotLeft - Px(6), Px(16));
             }
 
             double step = (double)plotWidth / series.Bins.Length;
-            int barWidth = Math.Max(1, (int)step - Px(series.Bins.Length < 13 ? 5 : 2));
-            for (int i = 0; i < series.Bins.Length; i++)
+            int barWidth = Math.Max(1, (int)step - Px(series.Bins.Length > 12 ? 3 : 8));
+            var colors = ModelColors.Select(color => new SolidBrush(color)).ToArray();
+            try
             {
-                var bin = series.Bins[i];
-                int x = plotLeft + (int)(i * step + (step - barWidth) / 2);
-                long cumulative = 0;
-                int edge = bottom;
-                for (int m = 0; m < models.Count; m++)
+                int interval = range == HistoryRange.Month ? 5 : 1;
+                interval = Math.Max(interval, (int)Math.Ceiling(Px(40) / step));
+                for (int i = 0; i < series.Bins.Length; i++)
                 {
-                    long count;
-                    if (lumped && m == models.Count - 1) count = bin.Tokens - cumulative;
-                    else bin.Models.TryGetValue(models[m].Key, out count);
-                    cumulative += count;
-                    int y = bottom - (int)Math.Round((double)cumulative / max * (bottom - top));
-                    if (y < edge) using (var brush = new SolidBrush(ModelColors[m])) g.FillRectangle(brush, x, y, barWidth, edge - y);
-                    edge = y;
+                    var bin = series.Bins[i];
+                    int x = plotLeft + (int)(i * step + (step - barWidth) / 2);
+                    long cumulative = 0;
+                    int edge = bottom;
+                    for (int m = 0; m <= models.Length; m++)
+                    {
+                        if (m == models.Length && !lumped) break;
+                        long count;
+                        if (m == models.Length) count = bin.Tokens - cumulative;
+                        else bin.Models.TryGetValue(models[m].Key, out count);
+                        cumulative += count;
+                        int y = bottom - (int)Math.Round((double)cumulative / max * (bottom - top));
+                        if (y < edge) g.FillRectangle(colors[m], x, y, barWidth, edge - y);
+                        edge = y;
+                    }
+                    if (i % interval == 0)
+                    {
+                        string label = series.Dates[i].ToString(range == HistoryRange.Year ? "MMM" : "MMM d", CultureInfo.CurrentCulture);
+                        int labelWidth = Math.Min(Px(72), (int)(step * interval));
+                        int labelX = plotLeft + (int)((i + 0.5) * step) - labelWidth / 2;
+                        labelX = Math.Max(plotLeft, Math.Min(width - labelWidth, labelX));
+                        Draw(g, label, small, Muted, labelX, bottom + Px(4), labelWidth, Px(18));
+                    }
                 }
-            }
 
-            int last = series.Bins.Length - 1;
-            for (int i = 0; i <= last; i++)
-            {
-                int center = plotLeft + (int)((i + 0.5) * step);
-                if (range == HistoryRange.Week)
+                int columns = Math.Min(4, Math.Max(3, width / Px(165)));
+                int columnWidth = width / columns;
+                for (int i = 0; i < models.Length + (lumped ? 1 : 0); i++)
                 {
-                    int x = plotLeft + (int)(i * step);
-                    Draw(g, series.Dates[i].ToString("dddd", CultureInfo.CurrentCulture), small, Muted, x, bottom + Px(3), (int)step, Px(14));
-                    Draw(g, series.Dates[i].ToString("dd-MM", CultureInfo.InvariantCulture), small, Muted, x, bottom + Px(17), (int)step, Px(14));
-                }
-                else
-                {
-                    string text = range == HistoryRange.Month ? series.Dates[i].ToString("dd-MM", CultureInfo.InvariantCulture) :
-                        series.Dates[i].ToString("MMMM", CultureInfo.CurrentCulture);
-                    var state = g.Save();
-                    g.TranslateTransform(center, bottom + Px(4));
-                    g.RotateTransform(90);
-                    using (var ink = new SolidBrush(Muted)) g.DrawString(text, small, ink, 0, -Px(7), StringFormat.GenericTypographic);
-                    g.Restore(state);
+                    bool other = i == models.Length;
+                    string name = other ? "Other models" : models[i].Key == autoReview ? "Codex Auto Review" : models[i].Key;
+                    long value = other ? totals.Tokens - models.Sum(pair => pair.Value) : models[i].Value;
+                    int x = i % columns * columnWidth;
+                    int y = Px(207 + i / columns * 18);
+                    g.FillRectangle(colors[i], x, y + Px(5), Px(7), Px(7));
+                    Draw(g, name, small, TextInk, x + Px(11), y, columnWidth - Px(61), Px(17));
+                    Draw(g, Overlay.Compact(value), small, Muted, x + columnWidth - Px(50), y, Px(39), Px(17), true);
                 }
             }
-
-            int column = (right - left) / 2;
-            for (int i = 0; i < models.Count; i++)
+            finally
             {
-                int x = left + i % 2 * column;
-                int y = bottom + Px((range == HistoryRange.Year ? 84 : range == HistoryRange.Month ? 61 : 39) + i / 2 * 15);
-                using (var swatch = new SolidBrush(ModelColors[i])) g.FillRectangle(swatch, x, y + Px(4), Px(7), Px(7));
-                Draw(g, models[i].Key == "codex-auto-review" ? "Codex Auto Review" : models[i].Key,
-                    small, TextInk, x + Px(12), y, column - Px(65), Px(15));
-                Draw(g, Overlay.Compact(models[i].Value), small, Muted, x + column - Px(59), y, Px(47), Px(15), true);
+                foreach (var brush in colors) brush.Dispose();
             }
+            Line(g, 0, width, Px(247));
         }
 
-        private void DrawActivity(Graphics g)
+        private void Metric(Graphics g, int x, int width, long number, string label, Color color)
         {
-            int left = Px(16);
-            int right = ClientSize.Width - left;
-            int area = (right - left) / 3;
-            var totals = series.Total;
-            var tools = totals.Tools.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
-            Metric(g, left, area, totals.Turns, "completed turns");
-            Metric(g, left + area, area, totals.Subagents, "subagents started");
-            Metric(g, left + area * 2, area, tools.Sum(pair => pair.Value), "recorded MCP calls");
+            Draw(g, Overlay.Compact(number), large, color, x, Px(8), width - Px(7), Px(39));
+            Draw(g, label, small, Muted, x, Px(48), width - Px(7), Px(20));
+        }
 
-            int top = Px(129);
-            Draw(g, "MCP calls by app or server", medium, TextInk, left, top, right - left, Px(20));
-            if (tools.Length == 0)
+        private void DrawTools(Graphics g)
+        {
+            if (series == null) return;
+            int width = tools.ClientSize.Width;
+            var calls = series.Total.Tools.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
+            Line(g, 0, width, 0);
+            Draw(g, "MCP calls by app or server", medium, TextInk, 0, Px(8), width, Px(23));
+            if (calls.Length == 0)
             {
-                Draw(g, "No MCP calls recorded in this range.", small, Muted, left, top + Px(28), right - left, Px(22));
+                Draw(g, "No MCP calls recorded in this range.", small, Muted, 0, Px(34), width, Px(22));
                 return;
             }
-            for (int i = 0; i < Math.Min(5, tools.Length); i++)
+
+            int barX = width * 2 / 5;
+            int barWidth = Math.Max(0, width - barX - Px(56));
+            using (var track = new SolidBrush(Rule))
+            using (var fill = new SolidBrush(Gold))
             {
-                int y = top + Px(27 + i * 27);
-                int barX = left + (right - left) / 2;
-                int barWidth = right - barX - Px(48);
-                using (var track = new SolidBrush(Rule)) g.FillRectangle(track, barX, y + Px(7), barWidth, Px(5));
-                using (var fill = new SolidBrush(Gold))
-                    g.FillRectangle(fill, barX, y + Px(7), Math.Max(1, (int)((double)tools[i].Value / tools[0].Value * barWidth)), Px(5));
-                Draw(g, tools[i].Key, small, TextInk, left, y, barX - left - Px(12), Px(18));
-                Draw(g, Overlay.Compact(tools[i].Value), small, Muted, right - Px(42), y, Px(42), Px(18), true);
+                for (int i = 0; i < calls.Length; i++)
+                {
+                    int y = Px(34 + i * 22);
+                    if (!g.IsVisible(new Rectangle(0, y, width, Px(20)))) continue;
+                    Draw(g, calls[i].Key, small, TextInk, 0, y, barX - Px(10), Px(20));
+                    g.FillRectangle(track, barX, y + Px(7), barWidth, Px(5));
+                    g.FillRectangle(fill, barX, y + Px(7), (int)Math.Round((double)calls[i].Value / calls[0].Value * barWidth), Px(5));
+                    Draw(g, Overlay.Compact(calls[i].Value), small, Muted, width - Px(49), y, Px(49), Px(20), true);
+                }
             }
         }
 
-        private void Metric(Graphics graphics, int x, int width, long number, string label)
+        private static void Line(Graphics g, int left, int right, int y)
         {
-            Draw(graphics, Overlay.Compact(number), large, TextInk, x, Px(58), width, Px(34));
-            Draw(graphics, label, small, Muted, x, Px(94), width, Px(19));
+            using (var pen = new Pen(Rule)) g.DrawLine(pen, left, y, right, y);
         }
 
-        private string Period(DateTime time)
-        {
-            return time.ToString(range == HistoryRange.Today ? "HH:mm" : range == HistoryRange.Year ? "MMM" : "MMM d",
-                CultureInfo.CurrentCulture);
-        }
-
-        private static void Draw(Graphics g, string text, Font font, Color color, int x, int y, int width, int height, bool alignRight = false)
+        private static void Draw(Graphics g, string text, Font font, Color color, int x, int y, int width, int height,
+            bool alignRight = false)
         {
             if (width <= 0 || height <= 0) return;
             TextRenderer.DrawText(g, text, font, new Rectangle(x, y, width, height), color,
@@ -318,7 +615,8 @@ namespace CompactAiUsageBar
 
         protected override bool ProcessCmdKey(ref Message message, Keys keys)
         {
-            if (keys != Keys.Escape) return base.ProcessCmdKey(ref message, keys);
+            if (keys != Keys.Escape || runPicker.DroppedDown || ratingPicker.DroppedDown)
+                return base.ProcessCmdKey(ref message, keys);
             Hide();
             return true;
         }

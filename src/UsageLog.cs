@@ -22,6 +22,7 @@ namespace CompactAiUsageBar
         public long Tokens;
         public string Model;
         public string ChartModel;
+        public string SubagentId;
         public string Tool;
         public bool TurnFinished;
         public bool ManualModel;
@@ -129,7 +130,7 @@ namespace CompactAiUsageBar
                 activity = sessions.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                     .SelectMany(pair => pair.Value.Rows)
                     .GroupBy(row => new { row.At, row.Ordinal, row.Tokens, row.CompletedTokens,
-                        row.Model, row.ChartModel, row.Tool, row.TurnFinished, row.ManualModel, row.ApiCost,
+                        row.Model, row.ChartModel, row.SubagentId, row.Tool, row.TurnFinished, row.ManualModel, row.ApiCost,
                         WeeklyReset = row.Weekly == null ? 0 : row.Weekly.Reset.UtcTicks,
                         FiveHourReset = row.FiveHour == null ? 0 : row.FiveHour.Reset.UtcTicks,
                         WeeklyUsed = row.Weekly == null ? -1 : row.Weekly.Used,
@@ -190,9 +191,11 @@ namespace CompactAiUsageBar
         {
             if (history == null || history.Today != now.LocalDateTime.Date)
             {
-                var started = sessions.Values.Where(session => session.Subagent && session.Started != default(DateTimeOffset))
-                    .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase).Select(group => group.Min(session => session.Started));
-                history = new UsageHistory(now, activity, started);
+                var agents = sessions.Values.Where(session => session.Agent != null)
+                    .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.OrderByDescending(session => session.LastEventAt)
+                        .ThenByDescending(session => session.Modified).First().Agent);
+                history = new UsageHistory(now, activity, agents);
             }
             return history;
         }
@@ -295,7 +298,9 @@ namespace CompactAiUsageBar
             public bool Guardian;
             public bool Archived;
             private bool manual = true;
-            public DateTimeOffset Started;
+            private bool hasMetadata;
+            private long inheritedThrough;
+            public SubagentRun Agent;
             public DateTimeOffset LastEventAt;
             public bool Active { get { return turnActive != null; } }
             public DateTime Modified { get { return modified; } }
@@ -322,7 +327,9 @@ namespace CompactAiUsageBar
                         model = null;
                         chartModel = turnActive = null;
                         Id = file.FullName;
-                        Started = default(DateTimeOffset);
+                        hasMetadata = false;
+                        inheritedThrough = 0;
+                        Agent = null;
                         LastEventAt = default(DateTimeOffset);
                         Subagent = Guardian = false;
                         manual = true;
@@ -390,23 +397,26 @@ namespace CompactAiUsageBar
                 DateTimeOffset at;
                 if (!DateTimeOffset.TryParse(StringValue(root, "timestamp"), CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal, out at)) return;
-                if (at > LastEventAt) LastEventAt = at;
+                long ordinal = Integer(root, "ordinal");
                 if (rootType == "session_meta")
                 {
-                    Id = StringValue(payload, "id") ?? StringValue(payload, "session_id") ?? Id;
-                    string source = StringValue(payload, "thread_source");
-                    Guardian = source == "guardian_review";
-                    Subagent = source == "subagent" || !Guardian &&
-                        Object(Object(Object(payload, "source"), "subagent"), "thread_spawn") != null;
-                    manual = !Guardian && !Subagent && (source == null || source == "user");
-                    if (Started == default(DateTimeOffset)) Started = at;
+                    // The first metadata record owns the rollout. Forks can embed the parent's metadata.
+                    if (!hasMetadata) ReadMetadata(payload, at);
                     return;
                 }
+                if (inheritedThrough > 0 && ordinal <= inheritedThrough) return;
+                if (at > LastEventAt) LastEventAt = at;
                 if (rootType == "turn_context")
                 {
                     if (turn != turnId) turnTokens = 0;
                     turn = turnId;
                     chartModel = SafeName(StringValue(payload, "model"));
+                    if (Agent != null)
+                    {
+                        Agent.Model = Agent.Model ?? chartModel;
+                        Agent.Effort = Agent.Effort ?? SafeName(StringValue(payload, "effort")) ??
+                            SafeName(StringValue(payload, "reasoning_effort"));
+                    }
                     var match = PromptModel.Match(chartModel ?? "");
                     model = match.Success ? match.Groups[2].Value.ToUpperInvariant() + "-" + match.Groups[1].Value :
                         chartModel == "codex-auto-review" ? null : chartModel;
@@ -443,6 +453,11 @@ namespace CompactAiUsageBar
                     bool failed = payload.TryGetValue("error", out error) && error != null ||
                         StringValue(payload, "status") == "failed";
                     bool interrupted = StringValue(payload, "status") == "interrupted";
+                    if (Agent != null && !Agent.Completed)
+                    {
+                        Agent.Completed = !failed && !interrupted;
+                        Agent.Outcome = failed ? "Failed" : interrupted ? "Interrupted" : "Completed";
+                    }
                     if (!interrupted)
                         Notify(failed ? TurnSignal.Error :
                             (message ?? "").TrimEnd().EndsWith("?", StringComparison.Ordinal) ? TurnSignal.Input :
@@ -457,6 +472,7 @@ namespace CompactAiUsageBar
                 }
                 if (eventType == "turn_aborted")
                 {
+                    if (Agent != null && !Agent.Completed) Agent.Outcome = "Interrupted";
                     if (turnActive == turnId || turnId == null || turnActive == "") turnActive = null;
                     return;
                 }
@@ -527,11 +543,35 @@ namespace CompactAiUsageBar
 
                 if (delta > 0 || weekly != null || fiveHour != null)
                     Rows.Add(new Activity { At = at, Ordinal = Integer(root, "ordinal"), Tokens = delta,
-                        Model = model, ChartModel = chartModel, ManualModel = manual,
+                        Model = model, ChartModel = chartModel, SubagentId = Agent == null ? null : Id, ManualModel = manual,
                         ApiCost = delta > 0 && last == delta ? ApiPrice.Estimate(chartModel, Integer(lastUsage, "input_tokens"),
                             Integer(lastUsage, "cached_input_tokens"), Integer(lastUsage, "cache_write_input_tokens"),
                             Integer(lastUsage, "output_tokens"), delta) : null,
                         Weekly = weekly, FiveHour = fiveHour });
+            }
+
+            private void ReadMetadata(Dictionary<string, object> payload, DateTimeOffset at)
+            {
+                hasMetadata = true;
+                LastEventAt = at;
+                Id = StringValue(payload, "id") ?? StringValue(payload, "session_id") ?? Id;
+                string source = StringValue(payload, "thread_source");
+                var spawn = Object(Object(Object(payload, "source"), "subagent"), "thread_spawn");
+                Guardian = source == "guardian_review" || StringValue(Object(payload, "source"), "subagent") == "review";
+                Subagent = !Guardian && (source == "subagent" || spawn != null);
+                manual = !Guardian && !Subagent && (source == null || source == "user");
+                if (!Subagent) return;
+
+                inheritedThrough = Integer(payload, "subagent_history_start_ordinal");
+                string path = StringValue(payload, "agent_path") ?? StringValue(spawn, "agent_path");
+                string taskName = path == null ? null : SafeName(path.Substring(path.LastIndexOf('/') + 1));
+                string role = SafeName(StringValue(payload, "agent_role")) ?? SafeName(StringValue(spawn, "agent_role"));
+                string nickname = SafeName(StringValue(payload, "agent_nickname")) ?? SafeName(StringValue(spawn, "agent_nickname"));
+                DateTimeOffset started;
+                if (!DateTimeOffset.TryParse(StringValue(payload, "timestamp"), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal, out started)) started = at;
+                Agent = new SubagentRun { Id = Id, Name = taskName ?? role ?? nickname ?? "Unnamed subagent",
+                    Role = role, Nickname = nickname, Started = started };
             }
 
             private void Notify(TurnSignal signal, DateTimeOffset at, string id)

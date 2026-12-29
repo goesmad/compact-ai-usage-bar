@@ -4,6 +4,30 @@ using System.Linq;
 
 namespace CompactAiUsageBar
 {
+    internal sealed class SubagentRun
+    {
+        public string Id;
+        public string Name;
+        public string Role;
+        public string Nickname;
+        public string Model;
+        public string Effort;
+        public string Outcome;
+        public DateTimeOffset Started;
+        public bool Completed;
+
+        public SubagentRun Snapshot()
+        {
+            return (SubagentRun)MemberwiseClone();
+        }
+    }
+
+    internal sealed class SubagentUsage
+    {
+        public SubagentRun Run;
+        public long Tokens;
+    }
+
     internal sealed class HistoryBin
     {
         public readonly Dictionary<string, long> Models = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -12,11 +36,15 @@ namespace CompactAiUsageBar
         public long PricedTokens;
         public decimal ApiCost;
         public long Turns;
-        public long Subagents;
+        public readonly Dictionary<string, long> SubagentTokens = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         public void Add(Activity row)
         {
-            if (row.Tokens > 0) Increment(Models, row.ChartModel ?? "Unknown model", row.Tokens);
+            if (row.Tokens > 0)
+            {
+                Increment(Models, row.ChartModel ?? "Unknown model", row.Tokens);
+                if (row.SubagentId != null) Increment(SubagentTokens, row.SubagentId, row.Tokens);
+            }
             if (row.Tool != null) Increment(Tools, row.Tool, 1);
             Tokens += row.Tokens;
             if (row.ApiCost.HasValue)
@@ -35,7 +63,7 @@ namespace CompactAiUsageBar
             PricedTokens += bin.PricedTokens;
             ApiCost += bin.ApiCost;
             Turns += bin.Turns;
-            Subagents += bin.Subagents;
+            foreach (var agent in bin.SubagentTokens) Increment(SubagentTokens, agent.Key, agent.Value);
         }
 
         private static void Increment(Dictionary<string, long> counts, string key, long amount)
@@ -53,6 +81,7 @@ namespace CompactAiUsageBar
         public HistoryBin[] Bins;
         public DateTime[] Dates;
         public HistoryBin Total;
+        public SubagentUsage[] Subagents;
     }
 
     internal sealed class UsageHistory
@@ -61,22 +90,18 @@ namespace CompactAiUsageBar
         private readonly Dictionary<DateTime, HistoryBin> days = new Dictionary<DateTime, HistoryBin>();
         private readonly Dictionary<DateTime, HistoryBin> hours = new Dictionary<DateTime, HistoryBin>();
 
-        public UsageHistory(DateTimeOffset now, IEnumerable<Activity> activity, IEnumerable<DateTimeOffset> started)
+        private readonly SubagentRun[] subagents;
+
+        public UsageHistory(DateTimeOffset now, IEnumerable<Activity> activity, IEnumerable<SubagentRun> subagents)
         {
             Today = now.LocalDateTime.Date;
+            this.subagents = subagents.Where(run => run.Started <= now).Select(run => run.Snapshot()).ToArray();
             foreach (Activity row in activity)
             {
                 if (row.At > now || (row.Tokens <= 0 && !row.TurnFinished && row.Tool == null)) continue;
                 var local = row.At.LocalDateTime;
                 GetBin(days, local.Date).Add(row);
                 if (local.Date == Today) GetBin(hours, local.Date.AddHours(local.Hour)).Add(row);
-            }
-            foreach (DateTimeOffset time in started)
-            {
-                if (time > now) continue;
-                var local = time.LocalDateTime;
-                GetBin(days, local.Date).Subagents++;
-                if (local.Date == Today) GetBin(hours, local.Date.AddHours(local.Hour)).Subagents++;
             }
         }
 
@@ -98,7 +123,13 @@ namespace CompactAiUsageBar
             }
             var total = new HistoryBin();
             foreach (var bin in bins) total.Merge(bin);
-            return new HistorySeries { Bins = bins, Dates = dates, Total = total };
+            var agents = subagents.Where(run => run.Started.LocalDateTime.Date >= start).Select(run =>
+            {
+                long tokens;
+                total.SubagentTokens.TryGetValue(run.Id, out tokens);
+                return new SubagentUsage { Run = run, Tokens = tokens };
+            });
+            return new HistorySeries { Bins = bins, Dates = dates, Total = total, Subagents = agents.ToArray() };
         }
 
         private static HistoryBin GetBin(Dictionary<DateTime, HistoryBin> bins, DateTime key)

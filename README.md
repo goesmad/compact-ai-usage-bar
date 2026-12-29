@@ -39,11 +39,15 @@ The `tok/s` value estimates active Codex output over the last 10 seconds across 
 
 Codex thread completion plays a soft two-note chime. An input request or terminal error plays a shorter sound. The bar uses new local turn records and supported Desktop request events, including questions and MCP approval prompts. Questions at the end of a response use the input sound when the final message ends in a question mark.
 
-**Usage** shows solid token bars by model for 7D, 31D, or 12M. It also estimates the USD cost of recorded requests that have a token breakdown and a published Standard API rate. The estimate uses 30-minute cache writes and includes long-context pricing. If some tokens are unpriced, the panel shows how many are covered. Tool charges and surcharges are outside this estimate. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
+The dashboard combines token usage, completed turns, subagent starts and MCP calls. The **7D**, **31D** and **12M** buttons apply to the whole view. Click inside the dashboard to keep it open and press Escape to close it. Scroll to see all MCP apps and servers.
 
-**Activity** uses the same range for completed turns, subagents started, and recorded MCP calls by app or server. Usage and activity come from local Codex sessions and archives.
+**Tokens by model** estimates USD cost for recorded requests with a token breakdown and a published Standard API rate. It uses 30-minute cache writes and includes long-context pricing. If the estimate covers only some tokens, the dashboard shows the number priced. Tool charges and surcharges are outside this estimate. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
 
-![Attached Usage panel with demo token totals and solid bars stacked by model](assets/statistics.png)
+**Subagents** groups runs by recorded task name, with the role or nickname used when the task name is unavailable. Use **Name prefix** to find runs such as `gmcc-review`. The table shows starts in the selected range, how many logged a successful completion, tokens recorded in the range, and the first reported reasoning effort for each run. Codex Auto Review appears in the model chart.
+
+Select a subagent and a **Run**, then choose **Helpful** or **Not helpful** under **Your rating**. The Helpful column shows how many of your rated runs you marked helpful. Ratings are stored on this device. Counts and token usage come from local Codex sessions and archives.
+
+![Codex statistics dashboard with sample token usage, subagent ratings and MCP activity](assets/statistics.png)
 
 ## Reset reminders
 

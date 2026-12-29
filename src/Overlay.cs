@@ -342,6 +342,7 @@ namespace CompactAiUsageBar
                     long rate = 0;
                     TurnSignal signal = TurnSignal.None;
                     UsageHistory stats = null;
+                    bool historyFailed = false;
                     if (codex || wantsHistory)
                     {
                         try
@@ -357,12 +358,12 @@ namespace CompactAiUsageBar
                             }
                             if (wantsHistory) stats = log.History(now);
                         }
-                        catch (IOException) { }
-                        catch (UnauthorizedAccessException) { }
+                        catch (IOException) { historyFailed = wantsHistory; }
+                        catch (UnauthorizedAccessException) { historyFailed = wantsHistory; }
                     }
                     if (codex && desktopRequests.Read(now) && signal < TurnSignal.Input) signal = TurnSignal.Input;
                     return new { Codex = codex, Claude = claude, Week = week, Short = shortWindow, Threads = threads, History = stats,
-                        Rate = rate, Signal = signal,
+                        Rate = rate, Signal = signal, HistoryFailed = historyFailed,
                         ClaudeQuotas = claude ? UsageSources.ReadClaudeQuotas(now) : new Quota[2],
                         LiveCodex = queryReset || (codex && (queryAccount || !wasCodexOpen)) ? CodexQuotaProbe.Read() : new Quota[2] };
                 });
@@ -379,6 +380,7 @@ namespace CompactAiUsageBar
                     history = results.History;
                     if (statistics != null) statistics.SetHistory(history);
                 }
+                else if (results.HistoryFailed && statistics != null) statistics.ShowLoadError();
                 claudeQuotas = claudeOpen ? results.ClaudeQuotas : new Quota[2];
                 if (results.LiveCodex[0] != null || results.LiveCodex[1] != null)
                 {
@@ -773,6 +775,7 @@ namespace CompactAiUsageBar
             if (statistics == null)
             {
                 statistics = new StatisticsPanel(scale);
+                statistics.Activated += (sender, args) => keepStatisticsOpen = true;
                 statistics.SetHistory(history);
             }
             keepStatisticsOpen |= keepOpen;
