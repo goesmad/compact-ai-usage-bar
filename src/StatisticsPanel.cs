@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -45,6 +47,8 @@ namespace CompactAiUsageBar
         private readonly Label ratingLabel;
         private readonly ComboBox ratingPicker;
         private readonly Label runDetails;
+        private readonly Label chatOrigin;
+        private readonly Button openChat;
         private readonly SubagentRatings ratings;
         private readonly Pager agentPager;
         private readonly Pager toolPager;
@@ -124,6 +128,10 @@ namespace CompactAiUsageBar
             runDetails = NewLabel("", small);
             runDetails.ForeColor = Muted;
             runDetails.AutoEllipsis = true;
+            chatOrigin = NewLabel("", small);
+            chatOrigin.AutoEllipsis = true;
+            openChat = CreateButton("Open chat", "Open the spawning chat in Codex");
+            openChat.Click += (sender, args) => OpenSelectedChat();
             agentPager = new Pager(scale, "subagents", delta =>
             {
                 agentPage += delta;
@@ -136,7 +144,7 @@ namespace CompactAiUsageBar
                 tools.Invalidate();
             });
             content.Controls.AddRange(new Control[] { charts, agentTitle, prefixLabel, prefix, agents, emptyAgents,
-                agentPager, runLabel, runPicker, ratingLabel, ratingPicker, runDetails, tools, toolPager });
+                agentPager, runLabel, runPicker, ratingLabel, ratingPicker, runDetails, chatOrigin, openChat, tools, toolPager });
             Controls.Add(content);
             ClientSize = new Size(Px(DashboardWidth), Px(DashboardHeight));
             UpdateSeries();
@@ -335,12 +343,15 @@ namespace CompactAiUsageBar
             agents.SetBounds(side, gridY, agentWidth, listHeight);
             emptyAgents.SetBounds(side, gridY, agentWidth, Px(27));
             int detailsY = gridY + listHeight + Px(8);
-            int pickerWidth = Math.Min(Px(350), Math.Max(0, agentWidth - Px(235)));
+            int pickerWidth = Math.Min(Px(312), Math.Max(0, agentWidth - Px(351)));
             runLabel.SetBounds(side, detailsY, Px(29), Px(25));
             runPicker.SetBounds(side + Px(34), detailsY, pickerWidth, Px(25));
             ratingLabel.SetBounds(side + Px(47) + pickerWidth, detailsY, Px(70), Px(25));
             ratingPicker.SetBounds(side + Px(119) + pickerWidth, detailsY, Px(112), Px(25));
-            runDetails.SetBounds(side, detailsY + Px(27), agentWidth, Px(20));
+            openChat.SetBounds(side + agentWidth - Px(108), detailsY, Px(108), Px(25));
+            int detailWidth = agentWidth / 2;
+            chatOrigin.SetBounds(side, detailsY + Px(27), Math.Max(0, agentWidth - detailWidth - Px(12)), Px(20));
+            runDetails.SetBounds(side + agentWidth - detailWidth, detailsY + Px(27), detailWidth, Px(20));
         }
 
         private static int LastPage(int pageSize, int count)
@@ -533,16 +544,43 @@ namespace CompactAiUsageBar
         {
             var option = runPicker.SelectedItem as RunOption;
             bool available = option != null;
-            runLabel.Visible = runPicker.Visible = ratingLabel.Visible = ratingPicker.Visible = runDetails.Visible = available;
+            runLabel.Visible = runPicker.Visible = ratingLabel.Visible = ratingPicker.Visible =
+                runDetails.Visible = chatOrigin.Visible = available;
+            openChat.Visible = available && option.Usage.Run.SpawningChatId != null;
             if (!available) return;
 
             var run = option.Usage.Run;
+            chatOrigin.ForeColor = run.SpawningChatId == null ? Muted : TextInk;
+            chatOrigin.Text = run.SpawningChatId == null ? "Spawning chat unavailable" :
+                "From " + (run.SpawningChatTitle ?? "chat " + run.SpawningChatId);
+            openChat.AccessibleDescription = run.SpawningChatTitle;
             bool? rating = ratings.Get(run.Id);
             ratingPicker.SelectedIndex = rating.HasValue ? rating.Value ? 1 : 2 : 0;
             string[] details = { run.Outcome ?? "No completion recorded", run.Model,
                 run.Effort == null ? null : run.Effort + " effort", option.Usage.Tokens.ToString("N0", CultureInfo.CurrentCulture) + " tokens",
                 run.Role == run.Name ? null : run.Role, run.Nickname == run.Name ? null : run.Nickname };
             runDetails.Text = String.Join("  ·  ", details.Where(detail => detail != null));
+        }
+
+        private void OpenSelectedChat()
+        {
+            var option = runPicker.SelectedItem as RunOption;
+            if (option == null || option.Usage.Run.SpawningChatId == null) return;
+
+            if (TryOpenChat(option.Usage.Run.SpawningChatId)) Dismiss();
+            else chatOrigin.Text = "Could not open the spawning chat in Codex.";
+        }
+
+        private static bool TryOpenChat(string chatId)
+        {
+            try
+            {
+                var start = new ProcessStartInfo("codex://threads/" + chatId) { UseShellExecute = true };
+                using (Process.Start(start)) { }
+                return true;
+            }
+            catch (Win32Exception) { return false; }
+            catch (InvalidOperationException) { return false; }
         }
 
         private void SaveRating()
@@ -573,8 +611,9 @@ namespace CompactAiUsageBar
 
             public override string ToString()
             {
+                string label = Usage.Run.SpawningChatTitle ?? Usage.Run.Nickname;
                 return Usage.Run.Started.LocalDateTime.ToString("MMM d, HH:mm:ss", CultureInfo.CurrentCulture) +
-                    (Usage.Run.Nickname == null ? "" : "  ·  " + Usage.Run.Nickname);
+                    (label == null ? "" : "  ·  " + label);
             }
         }
 

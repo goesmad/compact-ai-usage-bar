@@ -8,6 +8,9 @@ namespace CompactAiUsageBar
     {
         public string Id;
         public string Name;
+        public string ParentId;
+        public string SpawningChatId;
+        public string SpawningChatTitle;
         public string Role;
         public string Nickname;
         public string Model;
@@ -92,10 +95,12 @@ namespace CompactAiUsageBar
 
         private readonly SubagentRun[] subagents;
 
-        public UsageHistory(DateTimeOffset now, IEnumerable<Activity> activity, IEnumerable<SubagentRun> subagents)
+        public UsageHistory(DateTimeOffset now, IEnumerable<Activity> activity, IEnumerable<SubagentRun> subagents,
+            CodexChatIndex chatIndex)
         {
             Today = now.LocalDateTime.Date;
-            this.subagents = subagents.Where(run => run.Started <= now).Select(run => run.Snapshot()).ToArray();
+            var runs = subagents.Where(run => run.Started <= now).ToDictionary(run => run.Id, StringComparer.OrdinalIgnoreCase);
+            this.subagents = runs.Values.Select(run => SnapshotWithChat(run, runs, chatIndex)).ToArray();
             foreach (Activity row in activity)
             {
                 if (row.At > now || (row.Tokens <= 0 && !row.TurnFinished && row.Tool == null)) continue;
@@ -130,6 +135,31 @@ namespace CompactAiUsageBar
                 return new SubagentUsage { Run = run, Tokens = tokens };
             });
             return new HistorySeries { Bins = bins, Dates = dates, Total = total, Subagents = agents.ToArray() };
+        }
+
+        private static SubagentRun SnapshotWithChat(SubagentRun run, Dictionary<string, SubagentRun> runs, CodexChatIndex chatIndex)
+        {
+            var snapshot = run.Snapshot();
+            if (run.ParentId == null) return snapshot;
+
+            string parentId = run.ParentId;
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { run.Id };
+            SubagentRun parent;
+            while (visited.Add(parentId))
+            {
+                if (!runs.TryGetValue(parentId, out parent) || parent.ParentId == null)
+                {
+                    Guid threadId;
+                    if (Guid.TryParseExact(parentId, "D", out threadId) && threadId != Guid.Empty)
+                    {
+                        snapshot.SpawningChatId = threadId.ToString("D");
+                        snapshot.SpawningChatTitle = chatIndex == null ? null : chatIndex.Title(parentId);
+                    }
+                    break;
+                }
+                parentId = parent.ParentId;
+            }
+            return snapshot;
         }
 
         private static HistoryBin GetBin(Dictionary<DateTime, HistoryBin> bins, DateTime key)

@@ -45,7 +45,7 @@ The dashboard combines token usage, completed turns, subagent starts and MCP cal
 
 **Subagents** groups runs by recorded task name, with the role or nickname used when the task name is unavailable. Use **Name prefix** to find runs such as `gmcc-review`. The table shows starts in the selected range, how many logged a successful completion, tokens recorded in the range, and the first reported reasoning effort for each run. Codex Auto Review appears in the model chart.
 
-Select a subagent and a **Run**, then choose **Helpful** or **Not helpful** under **Your rating**. The Helpful column shows how many of your rated runs you marked helpful. Ratings are stored on this device. Counts and token usage come from local Codex sessions and archives.
+Select a subagent and a **Run** to see the Codex chat that spawned it. Use **Open chat** to review that conversation in Codex before choosing **Helpful** or **Not helpful**. Nested subagents link to their top-level chat. The Helpful column shows how many of your rated runs you marked helpful. Ratings are stored on this device. Counts and token usage come from local Codex sessions and archives.
 
 ![Codex statistics dashboard with sample token usage, subagent ratings and MCP activity](assets/statistics.png)
 

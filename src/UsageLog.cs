@@ -72,6 +72,7 @@ namespace CompactAiUsageBar
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private readonly string directory;
         private readonly string archive;
+        private readonly CodexChatIndex chatIndex;
         private readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>(StringComparer.OrdinalIgnoreCase);
         private readonly DateTimeOffset observingSince = DateTimeOffset.UtcNow;
         private readonly List<TurnNotice> notices = new List<TurnNotice>();
@@ -84,7 +85,11 @@ namespace CompactAiUsageBar
         {
             this.directory = directory;
             if (String.Equals(Path.GetFileName(directory), "sessions", StringComparison.OrdinalIgnoreCase))
-                archive = Path.Combine(Path.GetDirectoryName(directory), "archived_sessions");
+            {
+                string home = Path.GetDirectoryName(directory);
+                archive = Path.Combine(home, "archived_sessions");
+                chatIndex = new CodexChatIndex(Path.Combine(home, "session_index.jsonl"));
+            }
         }
 
         public void Refresh(DateTimeOffset now, bool loadHistory = false)
@@ -139,6 +144,7 @@ namespace CompactAiUsageBar
                     .OrderBy(row => row.At).ThenBy(row => row.Ordinal).ToList();
                 history = null;
             }
+            if (includeHistory && chatIndex != null && chatIndex.Refresh()) history = null;
         }
 
         public int[] Running(DateTimeOffset now)
@@ -195,7 +201,7 @@ namespace CompactAiUsageBar
                     .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase)
                     .Select(group => group.OrderByDescending(session => session.LastEventAt)
                         .ThenByDescending(session => session.Modified).First().Agent);
-                history = new UsageHistory(now, activity, agents);
+                history = new UsageHistory(now, activity, agents, chatIndex);
             }
             return history;
         }
@@ -571,6 +577,7 @@ namespace CompactAiUsageBar
                 if (!DateTimeOffset.TryParse(StringValue(payload, "timestamp"), CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal, out started)) started = at;
                 Agent = new SubagentRun { Id = Id, Name = taskName ?? role ?? nickname ?? "Unnamed subagent",
+                    ParentId = StringValue(spawn, "parent_thread_id") ?? StringValue(payload, "parent_thread_id"),
                     Role = role, Nickname = nickname, Started = started };
             }
 
