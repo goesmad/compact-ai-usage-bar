@@ -65,7 +65,7 @@ Add a `statusLine` entry to Claude Code's user settings at `%USERPROFILE%\.claud
 {
   "statusLine": {
     "type": "command",
-    "command": "pwsh.exe -NoProfile -File \"F:/code/apps/compact-ai-usage-bar/claude-statusline.ps1\""
+    "command": "pwsh.exe -NoProfile -File \"F:/code/projects/apps/compact-ai-usage-bar/claude-statusline.ps1\""
   }
 }
 ```
