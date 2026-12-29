@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -144,10 +143,11 @@ namespace CompactAiUsageBar
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
+        public bool PickerOpen { get { return runPicker.DroppedDown || ratingPicker.DroppedDown; } }
 
         public void SetHistory(UsageHistory data)
         {
-            if (runPicker.DroppedDown || ratingPicker.DroppedDown) return;
+            if (PickerOpen) return;
             if (ReferenceEquals(history, data) && !loadFailed) return;
             history = data;
             loadFailed = false;
@@ -163,6 +163,7 @@ namespace CompactAiUsageBar
 
         public void Attach(Rectangle bar, Rectangle screen)
         {
+            if (PickerOpen) return;
             int roomAbove = Math.Max(0, bar.Top - screen.Top);
             int roomBelow = Math.Max(0, screen.Bottom - bar.Bottom);
             bool dockAbove = roomAbove > roomBelow;
@@ -178,42 +179,6 @@ namespace CompactAiUsageBar
             var bounds = new Rectangle(x, above ? bar.Top - height : bar.Bottom, width, height);
             if (Bounds != bounds) Bounds = bounds;
         }
-
-        public bool ContainsPointer(Point pointer)
-        {
-            return Bounds.Contains(pointer) || PickerContainsPointer(runPicker, pointer) ||
-                PickerContainsPointer(ratingPicker, pointer);
-        }
-
-        private static bool PickerContainsPointer(ComboBox picker, Point pointer)
-        {
-            if (!picker.DroppedDown) return false;
-            var info = new ComboBoxInfo { Size = Marshal.SizeOf(typeof(ComboBoxInfo)) };
-            NativeRectangle bounds;
-            return GetComboBoxInfo(picker.Handle, ref info) && GetWindowRect(info.List, out bounds) &&
-                Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom).Contains(pointer);
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativeRectangle
-        {
-            public int Left, Top, Right, Bottom;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct ComboBoxInfo
-        {
-            public int Size;
-            public NativeRectangle Item, Button;
-            public int ButtonState;
-            public IntPtr Combo, Edit, List;
-        }
-
-        [DllImport("user32.dll")]
-        private static extern bool GetComboBoxInfo(IntPtr combo, ref ComboBoxInfo info);
-
-        [DllImport("user32.dll")]
-        private static extern bool GetWindowRect(IntPtr window, out NativeRectangle bounds);
 
         private int Px(int units)
         {
@@ -785,7 +750,7 @@ namespace CompactAiUsageBar
 
         protected override bool ProcessCmdKey(ref Message message, Keys keys)
         {
-            if (keys != Keys.Escape || runPicker.DroppedDown || ratingPicker.DroppedDown)
+            if (keys != Keys.Escape || PickerOpen)
                 return base.ProcessCmdKey(ref message, keys);
             Dismiss();
             return true;

@@ -509,6 +509,7 @@ namespace CompactAiUsageBar
         private void RaiseAtScreenEdge()
         {
             if (!Visible || pressed || WindowState != FormWindowState.Normal ||
+                (statistics != null && statistics.PickerOpen) ||
                 Screen.FromRectangle(Bounds).WorkingArea.Contains(Bounds)) return;
             // Raise within the topmost group without moving, resizing, or activating.
             NativeMethods.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0013);
@@ -831,7 +832,9 @@ namespace CompactAiUsageBar
                 else CloseStatistics();
                 return;
             }
-            if (statistics.ContainsPointer(pointer))
+            // The native list owns mouse capture until it closes.
+            if (statistics.PickerOpen) return;
+            if (statistics.Bounds.Contains(pointer))
             {
                 statisticsEntered = true;
                 awayTicks = 0;
