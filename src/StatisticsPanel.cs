@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
@@ -8,17 +10,21 @@ namespace CompactAiUsageBar
 {
     internal sealed class StatisticsPanel : TrayWindow
     {
-        private static readonly Color Surface = Color.FromArgb(17, 18, 20);
-        private static readonly Color Raised = Color.FromArgb(25, 27, 31);
-        private static readonly Color Rule = Color.FromArgb(55, 59, 66);
-        private static readonly Color TextInk = Color.FromArgb(249, 246, 238);
-        private static readonly Color Muted = Color.FromArgb(174, 178, 186);
-        private static readonly Color Gold = Color.FromArgb(255, 187, 83);
-        private static readonly Color Blue = Color.FromArgb(123, 194, 255);
+        private static readonly Color Surface = Color.FromArgb(8, 8, 8);
+        private static readonly Color Raised = Color.FromArgb(19, 19, 19);
+        private static readonly Color Rule = Color.FromArgb(50, 48, 39);
+        private static readonly Color TextInk = Color.FromArgb(247, 245, 236);
+        private static readonly Color Muted = Color.FromArgb(176, 175, 166);
+        private static readonly Color Gold = Color.FromArgb(255, 215, 54);
+        private static readonly Color Blue = Color.FromArgb(115, 193, 255);
+        private static readonly Color Selected = Color.FromArgb(49, 40, 13);
         private static readonly Color[] ModelColors =
         {
-            Gold, Blue, Color.FromArgb(129, 210, 165), Color.FromArgb(219, 167, 229), Color.FromArgb(140, 148, 164)
+            Gold, Blue, Color.FromArgb(168, 141, 245), Color.FromArgb(119, 213, 164),
+            Color.FromArgb(252, 144, 110), Color.FromArgb(243, 145, 195), Color.FromArgb(155, 162, 179)
         };
+        private const int DashboardWidth = 1160;
+        private const int DashboardHeight = 968;
         private const TextFormatFlags DrawFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
             TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
 
@@ -27,7 +33,6 @@ namespace CompactAiUsageBar
         private readonly Font medium = new Font("Segoe UI", 11f, FontStyle.Bold);
         private readonly Font large = new Font("Segoe UI", 23f, FontStyle.Bold);
         private readonly Button[] ranges = new Button[3];
-        private readonly Panel viewport;
         private readonly Panel content;
         private readonly Panel charts;
         private readonly Panel tools;
@@ -42,6 +47,14 @@ namespace CompactAiUsageBar
         private readonly ComboBox ratingPicker;
         private readonly Label runDetails;
         private readonly SubagentRatings ratings;
+        private readonly Pager agentPager;
+        private readonly Pager toolPager;
+        private SubagentUsage[][] agentGroups = new SubagentUsage[0][];
+        private KeyValuePair<string, long>[] toolCalls = new KeyValuePair<string, long>[0];
+        private int agentPage;
+        private int agentPageSize = 1;
+        private int toolPage;
+        private int toolPageSize = 1;
         private UsageHistory history;
         private HistorySeries series;
         private HistoryRange range = HistoryRange.Week;
@@ -70,21 +83,18 @@ namespace CompactAiUsageBar
             for (int i = 0; i < labels.Length; i++)
             {
                 var selectedRange = (HistoryRange)(i + 1);
-                var button = new Button { Text = labels[i], AccessibleName = periods[i], FlatStyle = FlatStyle.Flat,
-                    UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
-                button.FlatAppearance.MouseOverBackColor = Rule;
-                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(74, 59, 39);
+                var button = CreateButton(labels[i], periods[i]);
                 button.Click += (sender, args) =>
                 {
                     if (range == selectedRange) return;
                     range = selectedRange;
+                    agentPage = toolPage = 0;
                     UpdateSeries();
                 };
                 ranges[i] = button;
                 Controls.Add(button);
             }
 
-            viewport = new Panel { AutoScroll = true };
             content = new Panel();
             charts = new Panel { AccessibleName = "Usage and activity overview" };
             charts.Paint += (sender, args) => DrawOverview(args.Graphics);
@@ -94,7 +104,11 @@ namespace CompactAiUsageBar
             prefixLabel = NewLabel("Name prefix", small);
             prefix = new TextBox { BackColor = Raised, ForeColor = TextInk, BorderStyle = BorderStyle.FixedSingle,
                 AccessibleName = "Filter subagents by name prefix" };
-            prefix.TextChanged += (sender, args) => UpdateAgents();
+            prefix.TextChanged += (sender, args) =>
+            {
+                agentPage = 0;
+                UpdateAgents();
+            };
             agents = CreateAgentGrid();
             emptyAgents = NewLabel("", small);
             emptyAgents.ForeColor = Muted;
@@ -111,11 +125,21 @@ namespace CompactAiUsageBar
             runDetails = NewLabel("", small);
             runDetails.ForeColor = Muted;
             runDetails.AutoEllipsis = true;
+            agentPager = new Pager(scale, "subagents", delta =>
+            {
+                agentPage += delta;
+                ShowAgentPage(null, null);
+            });
+            toolPager = new Pager(scale, "MCP apps and servers", delta =>
+            {
+                toolPage += delta;
+                toolPager.Update(toolPage, toolPageSize, toolCalls.Length);
+                tools.Invalidate();
+            });
             content.Controls.AddRange(new Control[] { charts, agentTitle, prefixLabel, prefix, agents, emptyAgents,
-                runLabel, runPicker, ratingLabel, ratingPicker, runDetails, tools });
-            viewport.Controls.Add(content);
-            Controls.Add(viewport);
-            ClientSize = new Size(Px(864), Px(742));
+                agentPager, runLabel, runPicker, ratingLabel, ratingPicker, runDetails, tools, toolPager });
+            Controls.Add(content);
+            ClientSize = new Size(Px(DashboardWidth), Px(DashboardHeight));
             UpdateSeries();
         }
 
@@ -141,15 +165,55 @@ namespace CompactAiUsageBar
         {
             int roomAbove = Math.Max(0, bar.Top - screen.Top);
             int roomBelow = Math.Max(0, screen.Bottom - bar.Bottom);
-            above = roomAbove >= Px(742) || roomAbove > roomBelow;
-            int width = Math.Min(Math.Max(Px(864), bar.Width), screen.Width);
-            int height = Math.Min(Px(742), above ? roomAbove : roomBelow);
+            bool dockAbove = roomAbove > roomBelow;
+            if (above != dockAbove)
+            {
+                above = dockAbove;
+                Invalidate();
+            }
+            int width = Math.Min(Math.Max(Px(DashboardWidth), bar.Width), screen.Width);
+            int height = Math.Min(Px(DashboardHeight), above ? roomAbove : roomBelow);
             int x = bar.Left + bar.Width / 2 > screen.Left + screen.Width / 2 ? bar.Right - width : bar.Left;
             x = Math.Max(screen.Left, Math.Min(screen.Right - width, x));
             var bounds = new Rectangle(x, above ? bar.Top - height : bar.Bottom, width, height);
             if (Bounds != bounds) Bounds = bounds;
-            Invalidate();
         }
+
+        public bool ContainsPointer(Point pointer)
+        {
+            return Bounds.Contains(pointer) || PickerContainsPointer(runPicker, pointer) ||
+                PickerContainsPointer(ratingPicker, pointer);
+        }
+
+        private static bool PickerContainsPointer(ComboBox picker, Point pointer)
+        {
+            if (!picker.DroppedDown) return false;
+            var info = new ComboBoxInfo { Size = Marshal.SizeOf(typeof(ComboBoxInfo)) };
+            NativeRectangle bounds;
+            return GetComboBoxInfo(picker.Handle, ref info) && GetWindowRect(info.List, out bounds) &&
+                Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom).Contains(pointer);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRectangle
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ComboBoxInfo
+        {
+            public int Size;
+            public NativeRectangle Item, Button;
+            public int ButtonState;
+            public IntPtr Combo, Edit, List;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetComboBoxInfo(IntPtr combo, ref ComboBoxInfo info);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr window, out NativeRectangle bounds);
 
         private int Px(int units)
         {
@@ -162,14 +226,24 @@ namespace CompactAiUsageBar
                 UseMnemonic = false };
         }
 
+        private static Button CreateButton(string label, string name)
+        {
+            var button = new Button { Text = label, AccessibleName = name, FlatStyle = FlatStyle.Flat,
+                BackColor = Raised, ForeColor = Gold, UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
+            button.FlatAppearance.BorderColor = Rule;
+            button.FlatAppearance.MouseOverBackColor = Selected;
+            button.FlatAppearance.MouseDownBackColor = Color.FromArgb(79, 63, 13);
+            return button;
+        }
+
         private static ComboBox CreatePicker(string name)
         {
             var picker = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
-                DrawMode = DrawMode.OwnerDrawFixed, BackColor = Raised, ForeColor = TextInk, AccessibleName = name };
+                DrawMode = DrawMode.OwnerDrawFixed, BackColor = Raised, ForeColor = TextInk, AccessibleName = name, Cursor = Cursors.Hand };
             picker.DrawItem += (sender, args) =>
             {
                 bool selected = (args.State & DrawItemState.Selected) != 0;
-                using (var fill = new SolidBrush(selected ? Color.FromArgb(33, 54, 75) : Raised))
+                using (var fill = new SolidBrush(selected ? Selected : Raised))
                     args.Graphics.FillRectangle(fill, args.Bounds);
                 if (args.Index >= 0)
                     Draw(args.Graphics, picker.GetItemText(picker.Items[args.Index]), picker.Font, TextInk,
@@ -187,31 +261,39 @@ namespace CompactAiUsageBar
                 GridColor = Rule, EnableHeadersVisualStyles = false, RowHeadersVisible = false, ReadOnly = true,
                 AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeColumns = false,
                 AllowUserToResizeRows = false, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, ScrollBars = ScrollBars.Vertical
+                ScrollBars = ScrollBars.None, StandardTab = true, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal
             };
-            grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
+            grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
             grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            grid.ColumnHeadersHeight = Px(27);
-            grid.RowTemplate.Height = Px(25);
+            grid.ColumnHeadersHeight = Px(29);
+            grid.RowTemplate.Height = Px(26);
             grid.DefaultCellStyle.BackColor = Surface;
             grid.DefaultCellStyle.ForeColor = TextInk;
-            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(33, 54, 75);
+            grid.DefaultCellStyle.SelectionBackColor = Selected;
             grid.DefaultCellStyle.SelectionForeColor = TextInk;
             grid.AlternatingRowsDefaultCellStyle.BackColor = Raised;
             grid.ColumnHeadersDefaultCellStyle.BackColor = Raised;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = Muted;
+            grid.ColumnHeadersDefaultCellStyle.ForeColor = Gold;
             grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = Raised;
-            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = TextInk;
+            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = Gold;
             grid.ColumnHeadersDefaultCellStyle.Font = small;
 
             string[] headers = { "Name", "Starts", "Done", "Tokens", "Effort", "Helpful" };
-            int[] weights = { 34, 9, 9, 12, 21, 15 };
+            int[] weights = { 33, 8, 8, 13, 23, 15 };
             for (int i = 0; i < headers.Length; i++)
             {
-                grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = headers[i], FillWeight = weights[i],
-                    MinimumWidth = Px(28), SortMode = DataGridViewColumnSortMode.NotSortable });
+                var column = new DataGridViewTextBoxColumn { HeaderText = headers[i], FillWeight = weights[i],
+                    MinimumWidth = Px(24), SortMode = DataGridViewColumnSortMode.NotSortable };
+                if (i >= 1 && i <= 3)
+                {
+                    column.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+                    column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
+                }
+                grid.Columns.Add(column);
             }
-            for (int i = 0; i < weights.Length; i++) grid.Columns[i].FillWeight = weights[i];
+            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            grid.DefaultCellStyle.Padding = new Padding(Px(6), 0, Px(6), 0);
+            grid.ColumnHeadersDefaultCellStyle.Padding = grid.DefaultCellStyle.Padding;
             grid.Columns[0].DefaultCellStyle.ForeColor = Blue;
             grid.Columns[5].ToolTipText = "Helpful ratings out of rated runs";
             grid.CurrentCellChanged += (sender, args) =>
@@ -224,67 +306,134 @@ namespace CompactAiUsageBar
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (viewport != null) LayoutDashboard();
+            if (toolPager == null) return;
+            int previousPageSize = agentPageSize;
+            LayoutDashboard();
+            if (series != null && previousPageSize != agentPageSize)
+                ShowAgentPage(SelectedAgentName(), SelectedRunId());
         }
 
         private void LayoutDashboard()
         {
-            int width = ClientSize.Width;
-            int right = width - Px(16);
+            int side = Px(22);
+            int right = ClientSize.Width - side;
             for (int i = ranges.Length - 1; i >= 0; i--)
             {
-                int buttonWidth = Px(54);
-                ranges[i].SetBounds(right - buttonWidth, Px(12), buttonWidth, Px(28));
+                int buttonWidth = Px(56);
+                ranges[i].SetBounds(right - buttonWidth, Px(12), buttonWidth, Px(29));
                 right -= buttonWidth + Px(5);
             }
 
-            viewport.SetBounds(0, Px(51), width, Math.Max(0, ClientSize.Height - Px(52)));
-            if (series == null)
+            content.SetBounds(0, Px(55), ClientSize.Width, Math.Max(0, ClientSize.Height - Px(55)));
+            if (series == null) return;
+
+            int width = Math.Max(0, ClientSize.Width - side * 2);
+            int height = Math.Max(0, content.Height - Px(9));
+            bool sideBySide = width >= Px(810);
+            int chartHeight = height >= Px(570) ? Px(252) : height >= Px(460) ? Px(196) : Px(156);
+            if (!sideBySide) chartHeight = Math.Min(chartHeight, Math.Max(Px(117), height - Px(222)));
+            charts.SetBounds(side, 0, width, chartHeight);
+
+            int lowerY = chartHeight + Px(8);
+            int lowerHeight = Math.Max(0, height - lowerY);
+            int toolWidth = sideBySide ? Math.Max(Px(256), width * 29 / 100) : width;
+            int agentWidth = sideBySide ? width - toolWidth - Px(22) : width;
+            int toolRoom = Math.Max(Px(59), lowerHeight - Px(157));
+            int toolHeight = sideBySide ? lowerHeight :
+                Math.Min(toolRoom, Math.Min(Px(151), Math.Max(Px(59), Px(35 + toolCalls.Length * 24))));
+            int agentHeight = sideBySide ? lowerHeight : Math.Max(0, lowerHeight - toolHeight - Px(7));
+            int toolX = sideBySide ? side + width - toolWidth : side;
+            int toolY = sideBySide ? lowerY : lowerY + agentHeight + Px(7);
+            tools.SetBounds(toolX, toolY, toolWidth, toolHeight);
+            toolPageSize = Math.Max(1, (toolHeight - Px(34)) / Px(24));
+            toolPage = Math.Min(toolPage, LastPage(toolPageSize, toolCalls.Length));
+            toolPager.SetBounds(toolX + Math.Max(0, toolWidth - Px(126)), toolY, Px(126), Px(28));
+            toolPager.Update(toolPage, toolPageSize, toolCalls.Length);
+            tools.Invalidate();
+
+            int gridY = lowerY + Px(36);
+            int roomForRows = agentHeight - Px(36) - Px(58) - agents.ColumnHeadersHeight - 2;
+            agentPageSize = Math.Max(1, roomForRows / agents.RowTemplate.Height);
+            agentPage = Math.Min(agentPage, LastPage(agentPageSize, agentGroups.Length));
+            bool paged = agentGroups.Length > agentPageSize;
+            int filterWidth = Math.Min(Px(142), agentWidth / 4);
+            int filterX = side + agentWidth - filterWidth;
+            int pagerX = filterX - Px(82) - (paged ? Px(136) : 0);
+            prefix.SetBounds(filterX, lowerY + Px(4), filterWidth, Px(26));
+            prefixLabel.SetBounds(filterX - Px(77), lowerY, Px(73), Px(32));
+            agentTitle.SetBounds(side, lowerY, Math.Max(0, pagerX - side), Px(32));
+            agentPager.SetBounds(pagerX, lowerY + Px(1), Px(126), Px(28));
+            agentPager.Update(agentPage, agentPageSize, agentGroups.Length);
+
+            int listHeight = agentGroups.Length == 0 ? 0 :
+                agents.ColumnHeadersHeight + Math.Min(agentPageSize, agentGroups.Length) * agents.RowTemplate.Height + 2;
+            agents.SetBounds(side, gridY, agentWidth, listHeight);
+            emptyAgents.SetBounds(side, gridY, agentWidth, Px(27));
+            int detailsY = gridY + listHeight + Px(8);
+            int pickerWidth = Math.Min(Px(350), Math.Max(0, agentWidth - Px(235)));
+            runLabel.SetBounds(side, detailsY, Px(29), Px(25));
+            runPicker.SetBounds(side + Px(34), detailsY, pickerWidth, Px(25));
+            ratingLabel.SetBounds(side + Px(47) + pickerWidth, detailsY, Px(70), Px(25));
+            ratingPicker.SetBounds(side + Px(119) + pickerWidth, detailsY, Px(112), Px(25));
+            runDetails.SetBounds(side, detailsY + Px(27), agentWidth, Px(20));
+        }
+
+        private static int LastPage(int pageSize, int count)
+        {
+            return Math.Max(0, count - 1) / pageSize;
+        }
+
+        private sealed class Pager : Panel
+        {
+            private readonly Button previous;
+            private readonly Button next;
+            private readonly Label count;
+
+            public Pager(double scale, string name, Action<int> flip)
             {
-                content.Size = Size.Empty;
-                viewport.AutoScrollMinSize = Size.Empty;
-                return;
+                int buttonWidth = (int)Math.Round(27 * scale);
+                previous = CreateButton("‹", "Previous page of " + name);
+                next = CreateButton("›", "Next page of " + name);
+                count = new Label { ForeColor = Muted, TextAlign = ContentAlignment.MiddleCenter };
+                previous.Click += (sender, args) => flip(-1);
+                next.Click += (sender, args) => flip(1);
+                Controls.AddRange(new Control[] { previous, count, next });
+                Resize += (sender, args) =>
+                {
+                    previous.SetBounds(0, 0, buttonWidth, Height);
+                    next.SetBounds(Width - buttonWidth, 0, buttonWidth, Height);
+                    count.SetBounds(buttonWidth, 0, Math.Max(0, Width - buttonWidth * 2), Height);
+                };
             }
 
-            int left = Px(18);
-            width = Math.Max(0, width - left * 2 - SystemInformation.VerticalScrollBarWidth);
-            int listHeight = agents.Rows.Count == 0 ? 0 : Px(29 + Math.Min(5, agents.Rows.Count) * 25);
-            int start = Px(289);
-            int detailsY = start + listHeight + Px(9);
-            int toolsY = agents.Rows.Count == 0 ? start + Px(47) : detailsY + Px(66);
-            int toolCount = series.Total.Tools.Count;
-            tools.Height = Px(toolCount == 0 ? 58 : 40 + toolCount * 22);
-            viewport.AutoScrollMinSize = new Size(0, toolsY + tools.Height + Px(13));
-            content.Size = new Size(Math.Max(0, ClientSize.Width - SystemInformation.VerticalScrollBarWidth),
-                viewport.AutoScrollMinSize.Height);
-            charts.SetBounds(left, 0, width, Px(249));
-            agentTitle.SetBounds(left, Px(253), Math.Max(0, width - Px(220)), Px(26));
-            prefixLabel.SetBounds(left + Math.Max(0, width - Px(211)), Px(253), Px(75), Px(26));
-            prefix.SetBounds(left + Math.Max(0, width - Px(132)), Px(255), Px(132), Px(24));
-            agents.SetBounds(left, start, width, listHeight);
-            emptyAgents.SetBounds(left, start, width, Px(27));
-            int pickerWidth = Math.Min(Px(315), Math.Max(0, width - Px(229)));
-            runLabel.SetBounds(left, detailsY, Px(29), Px(24));
-            runPicker.SetBounds(left + Px(34), detailsY, pickerWidth, Px(24));
-            ratingLabel.SetBounds(left + Px(47) + pickerWidth, detailsY, Px(70), Px(24));
-            ratingPicker.SetBounds(left + Px(119) + pickerWidth, detailsY, Px(106), Px(24));
-            runDetails.SetBounds(left, detailsY + Px(29), width, Px(21));
-            tools.SetBounds(left, toolsY, width, tools.Height);
+            public void Update(int page, int pageSize, int total)
+            {
+                Visible = total > pageSize;
+                previous.Enabled = page > 0;
+                next.Enabled = page < LastPage(pageSize, total);
+                count.Text = String.Format(CultureInfo.CurrentCulture, "{0}–{1} / {2}",
+                    page * pageSize + 1, Math.Min((page + 1) * pageSize, total), total);
+                AccessibleDescription = count.Text;
+            }
         }
 
         private void UpdateSeries()
         {
             series = history == null ? null : history.Series(range);
+            toolCalls = series == null ? new KeyValuePair<string, long>[0] :
+                series.Total.Tools.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
             for (int i = 0; i < ranges.Length; i++)
             {
                 var button = ranges[i];
                 bool selected = i + 1 == (int)range;
-                button.BackColor = selected ? Color.FromArgb(52, 40, 23) : Surface;
-                button.ForeColor = selected ? Gold : Muted;
-                button.FlatAppearance.BorderColor = selected ? Color.FromArgb(147, 104, 51) : Rule;
+                button.BackColor = selected ? Gold : Raised;
+                button.ForeColor = selected ? Surface : TextInk;
+                button.FlatAppearance.MouseOverBackColor = selected ? Color.FromArgb(255, 229, 108) : Selected;
+                button.FlatAppearance.MouseDownBackColor = selected ? Color.FromArgb(233, 190, 25) : Selected;
+                button.FlatAppearance.BorderColor = selected ? Gold : Rule;
                 button.AccessibleDescription = selected ? "Selected" : null;
             }
-            viewport.Visible = series != null;
+            content.Visible = series != null;
             AccessibleDescription = series == null ? LoadMessage() : String.Format(CultureInfo.CurrentCulture,
                 "{0:N0} tokens, {1:N0} completed turns, {2:N0} subagent starts and {3:N0} MCP calls.",
                 series.Total.Tokens, series.Total.Turns, series.Subagents.Length, series.Total.Tools.Values.Sum());
@@ -310,28 +459,38 @@ namespace CompactAiUsageBar
             return name != null && name.Replace('_', '-').StartsWith(query, StringComparison.OrdinalIgnoreCase);
         }
 
+        private string SelectedAgentName()
+        {
+            var row = agents.CurrentRow;
+            return row == null ? null : (string)row.Cells[0].Value;
+        }
+
         private void UpdateAgents()
         {
             if (series == null) return;
             string query = prefix.Text.Trim().Replace('_', '-');
-            var current = agents.CurrentRow;
-            string selectedName = current == null ? null : (string)current.Cells[0].Value;
+            string selectedName = SelectedAgentName();
             string selectedRun = SelectedRunId();
-            int first = Math.Max(0, agents.FirstDisplayedScrollingRowIndex);
-            var groups = series.Subagents.Where(entry => query.Length == 0 ||
+            agentGroups = series.Subagents.Where(entry => query.Length == 0 ||
                     StartsWithPrefix(entry.Run.Name, query) || StartsWithPrefix(entry.Run.Role, query) ||
                     StartsWithPrefix(entry.Run.Nickname, query))
                 .GroupBy(entry => entry.Run.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.OrderByDescending(entry => entry.Run.Started).ToArray())
                 .OrderByDescending(group => group.Length).ThenByDescending(group => group.Sum(entry => entry.Tokens))
                 .ThenBy(group => group[0].Run.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+            UpdateAgentTitle();
+            LayoutDashboard();
+            ShowAgentPage(selectedName, selectedRun);
+        }
 
+        private void ShowAgentPage(string selectedName, string selectedRun)
+        {
             updatingAgents = true;
             agents.SuspendLayout();
             try
             {
                 agents.Rows.Clear();
-                foreach (var group in groups)
+                foreach (var group in agentGroups.Skip(agentPage * agentPageSize).Take(agentPageSize))
                 {
                     string name = group[0].Run.Name;
                     long tokens = group.Sum(entry => entry.Tokens);
@@ -344,26 +503,25 @@ namespace CompactAiUsageBar
                     row.Cells[4].ToolTipText = (string)row.Cells[4].Value;
                     if (String.Equals(name, selectedName, StringComparison.OrdinalIgnoreCase)) agents.CurrentCell = row.Cells[0];
                 }
-                bool hasAgents = groups.Length > 0;
+                bool hasAgents = agentGroups.Length > 0;
+                if (hasAgents && agents.CurrentRow == null) agents.CurrentCell = agents.Rows[0].Cells[0];
                 agents.Visible = hasAgents;
                 emptyAgents.Visible = !hasAgents;
-                emptyAgents.Text = query.Length == 0 ? "No subagents started in this range." : "No subagents match this prefix.";
-                UpdateAgentTitle();
-                LayoutDashboard();
+                emptyAgents.Text = prefix.Text.Trim().Length == 0 ? "No subagents started in this range." :
+                    "No subagents match this prefix.";
+                agentPager.Update(agentPage, agentPageSize, agentGroups.Length);
             }
             finally
             {
                 agents.ResumeLayout();
                 updatingAgents = false;
             }
-            if (first > 0 && agents.DisplayedRowCount(false) > 0)
-                agents.FirstDisplayedScrollingRowIndex = Math.Min(first, groups.Length - 1);
             UpdateRuns(selectedRun);
         }
 
         private void UpdateAgentTitle()
         {
-            var visible = agents.Rows.Cast<DataGridViewRow>().SelectMany(row => (SubagentUsage[])row.Tag).ToArray();
+            var visible = agentGroups.SelectMany(group => group).ToArray();
             var votes = visible.Select(entry => ratings.Get(entry.Run.Id)).ToArray();
             int rated = votes.Count(rating => rating.HasValue);
             string title = "Subagents";
@@ -459,9 +617,13 @@ namespace CompactAiUsageBar
         {
             base.OnPaint(e);
             var g = e.Graphics;
-            Draw(g, Text, medium, TextInk, Px(18), Px(8), ClientSize.Width - Px(201), Px(34));
-            Line(g, Px(18), ClientSize.Width - Px(18), Px(50));
-            Line(g, 0, ClientSize.Width - 1, above ? ClientSize.Height - 1 : 0);
+            Draw(g, Text, medium, Gold, Px(22), Px(9), ClientSize.Width - Px(220), Px(33));
+            Line(g, Px(22), ClientSize.Width - Px(22), Px(53));
+            using (var edge = new Pen(Gold))
+            {
+                int y = above ? ClientSize.Height - 1 : 0;
+                g.DrawLine(edge, 0, y, ClientSize.Width - 1, y);
+            }
             if (series == null)
                 Draw(g, LoadMessage(), small, Muted, Px(18), Px(64), ClientSize.Width - Px(36), Px(28));
         }
@@ -470,18 +632,22 @@ namespace CompactAiUsageBar
         {
             if (series == null) return;
             int width = charts.ClientSize.Width;
+            int height = charts.ClientSize.Height;
+            bool compact = height < Px(210);
+            int headingY = Px(compact ? 53 : 83);
             var totals = series.Total;
             int area = width / 4;
-            Metric(g, 0, area, totals.Tokens, "Tokens", Gold);
-            Metric(g, area, area, totals.Turns, "Completed turns", TextInk);
-            Metric(g, area * 2, area, series.Subagents.Length, "Subagent starts", Blue);
-            Metric(g, area * 3, area, totals.Tools.Values.Sum(), "MCP calls", TextInk);
-            Line(g, 0, width, Px(77));
+            Metric(g, 0, area, totals.Tokens, "Tokens", Gold, compact);
+            Metric(g, area, area, totals.Turns, "Completed turns", TextInk, compact);
+            Metric(g, area * 2, area, series.Subagents.Length, "Subagent starts", Blue, compact);
+            Metric(g, area * 3, area, totals.Tools.Values.Sum(), "MCP calls", TextInk, compact);
+            Line(g, 0, width, headingY - Px(4));
 
-            Draw(g, "Tokens by model", medium, TextInk, 0, Px(85), width / 2, Px(24));
+            Draw(g, "Tokens by model", medium, TextInk, 0, headingY, width / 2, Px(22));
             if (totals.Tokens == 0)
             {
-                Draw(g, "No tokens recorded in this range.", small, Muted, 0, Px(119), width, Px(23));
+                Draw(g, "No tokens recorded in this range.", small, Muted, 0, headingY + Px(25), width, Px(23));
+                Line(g, 0, width, height - 1);
                 return;
             }
 
@@ -489,21 +655,27 @@ namespace CompactAiUsageBar
                 totals.ApiCost.ToString("C2", CultureInfo.GetCultureInfo("en-US")) + " estimated API cost";
             if (totals.PricedTokens > 0 && totals.PricedTokens < totals.Tokens)
                 price += "  ·  " + Overlay.Compact(totals.PricedTokens) + " tokens priced";
-            Draw(g, price, small, Muted, width / 2, Px(85), width - width / 2, Px(24), true);
+            Draw(g, price, small, Muted, width / 2, headingY, width - width / 2, Px(22), true);
 
             var ranked = totals.Models.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
             const string autoReview = "codex-auto-review";
             var review = ranked.Where(pair => pair.Key == autoReview).ToArray();
-            var models = ranked.Where(pair => pair.Key != autoReview).Take(4 - review.Length).Concat(review).ToArray();
+            int columns = Math.Min(ModelColors.Length, Math.Max(2, width / Px(164)));
+            int legendRows = height < Px(151) ? 1 : 2;
+            int modelLimit = Math.Min(ModelColors.Length - 1, columns * legendRows - 1);
+            var models = ranked.Where(pair => pair.Key != autoReview).Take(modelLimit - review.Length).Concat(review).ToArray();
             bool lumped = ranked.Length > models.Length;
-            int plotLeft = Px(42);
-            int top = Px(115);
-            int bottom = Px(182);
+            int entries = models.Length + (lumped ? 1 : 0);
+            int actualRows = (entries + columns - 1) / columns;
+            int plotLeft = Px(47);
+            int top = headingY + Px(26);
+            int bottom = height - Px(24 + actualRows * 17);
             int plotWidth = width - plotLeft;
-            if (plotWidth <= 0) return;
+            if (plotWidth <= 0 || bottom <= top) return;
             long max = series.Bins.Max(bin => bin.Tokens);
             for (int i = 0; i < 3; i++)
             {
+                if (i == 1 && bottom - top < Px(34)) continue;
                 int y = top + (bottom - top) * i / 2;
                 Line(g, plotLeft, width, y);
                 Draw(g, Overlay.Compact((long)(max * ((2 - i) / 2.0))), small, Muted, 0, y - Px(8), plotLeft - Px(6), Px(16));
@@ -522,15 +694,14 @@ namespace CompactAiUsageBar
                     int x = plotLeft + (int)(i * step + (step - barWidth) / 2);
                     long cumulative = 0;
                     int edge = bottom;
-                    for (int m = 0; m <= models.Length; m++)
+                    for (int m = 0; m < entries; m++)
                     {
-                        if (m == models.Length && !lumped) break;
                         long count;
                         if (m == models.Length) count = bin.Tokens - cumulative;
                         else bin.Models.TryGetValue(models[m].Key, out count);
                         cumulative += count;
                         int y = bottom - (int)Math.Round((double)cumulative / max * (bottom - top));
-                        if (y < edge) g.FillRectangle(colors[m], x, y, barWidth, edge - y);
+                        if (y < edge) g.FillRectangle(colors[m == models.Length ? colors.Length - 1 : m], x, y, barWidth, edge - y);
                         edge = y;
                     }
                     if (i % interval == 0)
@@ -543,59 +714,58 @@ namespace CompactAiUsageBar
                     }
                 }
 
-                int columns = Math.Min(4, Math.Max(3, width / Px(165)));
                 int columnWidth = width / columns;
-                for (int i = 0; i < models.Length + (lumped ? 1 : 0); i++)
+                for (int i = 0; i < entries; i++)
                 {
                     bool other = i == models.Length;
                     string name = other ? "Other models" : models[i].Key == autoReview ? "Codex Auto Review" : models[i].Key;
                     long value = other ? totals.Tokens - models.Sum(pair => pair.Value) : models[i].Value;
                     int x = i % columns * columnWidth;
-                    int y = Px(207 + i / columns * 18);
-                    g.FillRectangle(colors[i], x, y + Px(5), Px(7), Px(7));
+                    int y = bottom + Px(22 + i / columns * 17);
+                    g.FillRectangle(colors[other ? colors.Length - 1 : i], x, y + Px(5), Px(7), Px(7));
                     Draw(g, name, small, TextInk, x + Px(11), y, columnWidth - Px(61), Px(17));
-                    Draw(g, Overlay.Compact(value), small, Muted, x + columnWidth - Px(50), y, Px(39), Px(17), true);
+                    Draw(g, Overlay.Compact(value), small, Muted, x + columnWidth - Px(47), y, Px(39), Px(17), true);
                 }
             }
             finally
             {
                 foreach (var brush in colors) brush.Dispose();
             }
-            Line(g, 0, width, Px(247));
+            Line(g, 0, width, height - 1);
         }
 
-        private void Metric(Graphics g, int x, int width, long number, string label, Color color)
+        private void Metric(Graphics g, int x, int width, long number, string label, Color color, bool compact)
         {
-            Draw(g, Overlay.Compact(number), large, color, x, Px(8), width - Px(7), Px(39));
-            Draw(g, label, small, Muted, x, Px(48), width - Px(7), Px(20));
+            Draw(g, Overlay.Compact(number), large, color, x, Px(compact ? 1 : 7), width - Px(7), Px(compact ? 32 : 39));
+            Draw(g, label, small, Muted, x, Px(compact ? 33 : 48), width - Px(7), Px(compact ? 15 : 20));
         }
 
         private void DrawTools(Graphics g)
         {
             if (series == null) return;
             int width = tools.ClientSize.Width;
-            var calls = series.Total.Tools.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key).ToArray();
-            Line(g, 0, width, 0);
-            Draw(g, "MCP calls by app or server", medium, TextInk, 0, Px(8), width, Px(23));
-            if (calls.Length == 0)
+            Draw(g, "MCP calls", medium, TextInk, 0, 0, width - (toolCalls.Length > toolPageSize ? Px(130) : 0), Px(33));
+            if (toolCalls.Length == 0)
             {
-                Draw(g, "No MCP calls recorded in this range.", small, Muted, 0, Px(34), width, Px(22));
+                Draw(g, "No MCP calls recorded in this range.", small, Muted, 0, Px(34), width, Px(21));
                 return;
             }
 
-            int barX = width * 2 / 5;
-            int barWidth = Math.Max(0, width - barX - Px(56));
+            var calls = toolCalls.Skip(toolPage * toolPageSize).Take(toolPageSize).ToArray();
+            int barX = width * 49 / 100;
+            int barWidth = Math.Max(0, width - barX - Px(48));
             using (var track = new SolidBrush(Rule))
             using (var fill = new SolidBrush(Gold))
             {
                 for (int i = 0; i < calls.Length; i++)
                 {
-                    int y = Px(34 + i * 22);
-                    if (!g.IsVisible(new Rectangle(0, y, width, Px(20)))) continue;
-                    Draw(g, calls[i].Key, small, TextInk, 0, y, barX - Px(10), Px(20));
-                    g.FillRectangle(track, barX, y + Px(7), barWidth, Px(5));
-                    g.FillRectangle(fill, barX, y + Px(7), (int)Math.Round((double)calls[i].Value / calls[0].Value * barWidth), Px(5));
-                    Draw(g, Overlay.Compact(calls[i].Value), small, Muted, width - Px(49), y, Px(49), Px(20), true);
+                    int y = Px(34 + i * 24);
+                    Draw(g, calls[i].Key, small, TextInk, 0, y, barX - Px(8), Px(22));
+                    g.FillRectangle(track, barX, y + Px(9), barWidth, Px(4));
+                    g.FillRectangle(fill, barX, y + Px(9),
+                        Math.Max(1, (int)Math.Round((double)calls[i].Value / toolCalls[0].Value * barWidth)), Px(4));
+                    Draw(g, Overlay.Compact(calls[i].Value), small, Muted, width - Px(42), y, Px(42), Px(22), true);
+                    Line(g, 0, width, y + Px(22));
                 }
             }
         }
@@ -617,8 +787,15 @@ namespace CompactAiUsageBar
         {
             if (keys != Keys.Escape || runPicker.DroppedDown || ratingPicker.DroppedDown)
                 return base.ProcessCmdKey(ref message, keys);
-            Hide();
+            Dismiss();
             return true;
+        }
+
+        public void Dismiss()
+        {
+            if (runPicker.DroppedDown) runPicker.DroppedDown = false;
+            if (ratingPicker.DroppedDown) ratingPicker.DroppedDown = false;
+            Hide();
         }
 
         protected override void Dispose(bool disposing)

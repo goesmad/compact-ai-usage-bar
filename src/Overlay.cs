@@ -136,7 +136,8 @@ namespace CompactAiUsageBar
         private StatisticsPanel statistics;
         private UsageHistory history;
         private int awayTicks;
-        private bool keepStatisticsOpen;
+        private bool statisticsEntered;
+        private Point? statisticsMenuOrigin;
         private int claudeStart;
         private Rectangle providerGap;
         private int providerRegionWidth;
@@ -770,18 +771,22 @@ namespace CompactAiUsageBar
             }
         }
 
-        private async void OpenStatistics(bool keepOpen)
+        private async void OpenStatistics(bool fromMenu)
         {
             if (statistics == null)
             {
                 statistics = new StatisticsPanel(scale);
-                statistics.Activated += (sender, args) => keepStatisticsOpen = true;
                 statistics.SetHistory(history);
             }
-            keepStatisticsOpen |= keepOpen;
             PlaceStatistics();
-            if (!statistics.Visible) statistics.Show(this);
-            if (keepOpen) statistics.Activate();
+            if (!statistics.Visible)
+            {
+                statisticsEntered = false;
+                statisticsMenuOrigin = fromMenu ? (Point?)Cursor.Position : null;
+                awayTicks = 0;
+                statistics.Show(this);
+            }
+            if (fromMenu) statistics.Activate();
             hoverTimer.Start();
             await RefreshUsage();
         }
@@ -794,9 +799,10 @@ namespace CompactAiUsageBar
         private void CloseStatistics()
         {
             hoverTimer.Stop();
-            keepStatisticsOpen = false;
+            statisticsEntered = false;
+            statisticsMenuOrigin = null;
             awayTicks = 0;
-            if (statistics != null) statistics.Hide();
+            if (statistics != null) statistics.Dismiss();
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -813,16 +819,33 @@ namespace CompactAiUsageBar
                 CloseStatistics();
                 return;
             }
-            var pointer = Cursor.Position;
+            CheckStatisticsPointer(Cursor.Position);
+        }
+
+        private void CheckStatisticsPointer(Point pointer)
+        {
             bool overBar = Bounds.Contains(pointer);
             if (statistics == null || !statistics.Visible)
             {
-                if (!pressed && overBar && !keepStatisticsOpen) OpenStatistics(false);
+                if (!pressed && overBar && statisticsMenuOrigin == null) OpenStatistics(false);
                 else CloseStatistics();
                 return;
             }
-            if (keepStatisticsOpen || overBar || statistics.Bounds.Contains(pointer)) awayTicks = 0;
-            else if (++awayTicks >= 3) CloseStatistics();
+            if (statistics.ContainsPointer(pointer))
+            {
+                statisticsEntered = true;
+                awayTicks = 0;
+                return;
+            }
+            if (statisticsEntered)
+            {
+                CloseStatistics();
+                return;
+            }
+
+            // Give the pointer time to travel from the menu to the dashboard. Keyboard users can stay in place.
+            if (overBar || statisticsMenuOrigin == pointer) awayTicks = 0;
+            else if (++awayTicks >= (statisticsMenuOrigin.HasValue ? 8 : 3)) CloseStatistics();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)

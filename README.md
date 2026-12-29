@@ -39,7 +39,7 @@ The `tok/s` value estimates active Codex output over the last 10 seconds across 
 
 Codex thread completion plays a soft two-note chime. An input request or terminal error plays a shorter sound. The bar uses new local turn records and supported Desktop request events, including questions and MCP approval prompts. Questions at the end of a response use the input sound when the final message ends in a question mark.
 
-The dashboard combines token usage, completed turns, subagent starts and MCP calls. The **7D**, **31D** and **12M** buttons apply to the whole view. Click inside the dashboard to keep it open and press Escape to close it. Scroll to see all MCP apps and servers.
+The dashboard combines token usage, completed turns, subagent starts and MCP calls. The **7D**, **31D** and **12M** buttons apply to the whole view. Move the pointer away or press Escape to close it. The dashboard fits the available screen space and uses page buttons when the subagent or MCP list has more rows.
 
 **Tokens by model** estimates USD cost for recorded requests with a token breakdown and a published Standard API rate. It uses 30-minute cache writes and includes long-context pricing. If the estimate covers only some tokens, the dashboard shows the number priced. Tool charges and surcharges are outside this estimate. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
 
