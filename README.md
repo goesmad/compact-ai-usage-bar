@@ -43,7 +43,11 @@ The dashboard combines token usage, completed turns, subagent starts and MCP cal
 
 **Tokens by model** estimates USD cost for recorded requests with a token breakdown and a published Standard API rate. It uses 30-minute cache writes and includes long-context pricing. If the estimate covers only some tokens, the dashboard shows the number priced. Tool charges and surcharges are outside this estimate. [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
 
-**Subagents** groups runs by recorded task name, with the role or nickname used when the task name is unavailable. Use **Name prefix** to find runs such as `gmcc-review`. The table shows starts in the selected range, how many logged a successful completion, tokens recorded in the range, and the first reported reasoning effort for each run. Codex Auto Review appears in the model chart.
+**Subagents** can group runs by role and skill, agent name, project, or workspace folder. Use **Prefix** to filter by any of those fields. A task name such as `tsw__reviewer__antislop_code` records the project, role, and primary skill. Omit the skill when the task needs none. Numbered suffixes such as `__02` identify separate agents in the same chat and share the same group. Older runs use the recorded role when available. Choose **Agent name** to inspect their original names.
+
+**Project** uses the task's project prefix when recorded. It can also match older runs to that prefix when their repository or workspace uniquely identifies the project. Without a prefix it uses the repository or workspace root. **Workspace folder** groups by the folder recorded for the run, with the spawning chat's folder as a fallback.
+
+The table shows starts in the selected range, how many logged a successful completion, tokens recorded in the range, and the first reported reasoning effort for each run. Codex Auto Review appears in the model chart.
 
 Select a subagent and a **Run** to see the Codex chat that spawned it. Use **Open chat** to review that conversation in Codex before choosing **Helpful** or **Not helpful**. Nested subagents link to their top-level chat. The Helpful column shows how many of your rated runs you marked helpful. Ratings are stored on this device. Counts and token usage come from local Codex sessions and archives.
 

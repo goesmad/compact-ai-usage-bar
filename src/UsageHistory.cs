@@ -1,23 +1,46 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace CompactAiUsageBar
 {
     internal sealed class SubagentRun
     {
+        private static readonly Regex StructuredName = new Regex(
+            @"^(?<project>[a-z0-9]+(?:_[a-z0-9]+)*)__" +
+            @"(?<role>[a-z][a-z0-9]*(?:_[a-z0-9]+)*)(?:__(?<skill>[a-z][a-z0-9]*(?:_[a-z0-9]+)*))?(?:__[0-9]{2,})?$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         public string Id;
         public string Name;
         public string ParentId;
         public string SpawningChatId;
         public string SpawningChatTitle;
         public string Role;
+        public string Skill;
+        public string ProjectTag;
+        public string StableName;
+        public string ProjectKey;
+        public string ProjectName;
+        public string WorkspaceFolder;
+        public string WorkspaceKey;
         public string Nickname;
         public string Model;
         public string Effort;
         public string Outcome;
         public DateTimeOffset Started;
         public bool Completed;
+
+        public void ReadTaskName(string taskName)
+        {
+            var match = StructuredName.Match(taskName);
+            if (!match.Success) return;
+            ProjectTag = match.Groups["project"].Value;
+            Role = match.Groups["role"].Value;
+            Skill = match.Groups["skill"].Success ? match.Groups["skill"].Value : null;
+            StableName = ProjectTag + "__" + Role + (Skill == null ? "" : "__" + Skill);
+        }
 
         public SubagentRun Snapshot()
         {
@@ -96,11 +119,27 @@ namespace CompactAiUsageBar
         private readonly SubagentRun[] subagents;
 
         public UsageHistory(DateTimeOffset now, IEnumerable<Activity> activity, IEnumerable<SubagentRun> subagents,
-            CodexChatIndex chatIndex)
+            CodexChatIndex chatIndex, Dictionary<string, CodexWorkspace> workspaces)
         {
             Today = now.LocalDateTime.Date;
             var runs = subagents.Where(run => run.Started <= now).ToDictionary(run => run.Id, StringComparer.OrdinalIgnoreCase);
-            this.subagents = runs.Values.Select(run => SnapshotWithChat(run, runs, chatIndex)).ToArray();
+            var repositories = workspaces.Values.Where(workspace => workspace.Root != null && workspace.Repository != null)
+                .GroupBy(workspace => workspace.Root, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Select(workspace => workspace.Repository).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1)
+                .ToDictionary(group => group.Key, group => group.First().Repository, StringComparer.OrdinalIgnoreCase);
+            this.subagents = runs.Values.Select(run => SnapshotWithContext(run, runs, chatIndex, workspaces, repositories)).ToArray();
+            var projectTags = this.subagents.Where(run => run.ProjectKey != null && run.ProjectTag != null)
+                .GroupBy(run => run.ProjectKey, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Select(run => run.ProjectTag).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1)
+                .ToDictionary(group => group.Key, group => group.First().ProjectTag, StringComparer.OrdinalIgnoreCase);
+            foreach (var run in this.subagents)
+            {
+                string tag = run.ProjectTag;
+                if (tag == null && run.ProjectKey != null) projectTags.TryGetValue(run.ProjectKey, out tag);
+                if (tag == null) continue;
+                run.ProjectKey = "tag:" + tag;
+                run.ProjectName = tag;
+            }
             foreach (Activity row in activity)
             {
                 if (row.At > now || (row.Tokens <= 0 && !row.TurnFinished && row.Tool == null)) continue;
@@ -137,29 +176,57 @@ namespace CompactAiUsageBar
             return new HistorySeries { Bins = bins, Dates = dates, Total = total, Subagents = agents.ToArray() };
         }
 
-        private static SubagentRun SnapshotWithChat(SubagentRun run, Dictionary<string, SubagentRun> runs, CodexChatIndex chatIndex)
+        private static SubagentRun SnapshotWithContext(SubagentRun run, Dictionary<string, SubagentRun> runs,
+            CodexChatIndex chatIndex, Dictionary<string, CodexWorkspace> workspaces, Dictionary<string, string> repositories)
         {
             var snapshot = run.Snapshot();
-            if (run.ParentId == null) return snapshot;
+            string parentId = FindSpawningChat(run, runs);
+            Guid threadId;
+            if (Guid.TryParseExact(parentId, "D", out threadId) && threadId != Guid.Empty)
+            {
+                snapshot.SpawningChatId = threadId.ToString("D");
+                snapshot.SpawningChatTitle = chatIndex == null ? null : chatIndex.Title(parentId);
+            }
 
+            CodexWorkspace agent;
+            CodexWorkspace chat = null;
+            workspaces.TryGetValue(run.Id, out agent);
+            if (parentId != null) workspaces.TryGetValue(parentId, out chat);
+            snapshot.WorkspaceKey = (agent == null ? null : agent.Folder) ?? (chat == null ? null : chat.Folder);
+            snapshot.WorkspaceFolder = snapshot.WorkspaceKey;
+            if (snapshot.WorkspaceFolder != null && (snapshot.WorkspaceFolder.StartsWith("//") ||
+                (snapshot.WorkspaceFolder.Length >= 2 && snapshot.WorkspaceFolder[1] == ':')))
+                snapshot.WorkspaceFolder = snapshot.WorkspaceFolder.Replace('/', '\\');
+
+            string root = (chat == null ? null : chat.Root) ?? (agent == null ? null : agent.Root);
+            string repository = chat == null ? null : chat.Repository;
+            if (repository == null && root != null) repositories.TryGetValue(root, out repository);
+            if (repository == null && agent != null && (root == null || String.Equals(agent.Root, root, StringComparison.OrdinalIgnoreCase)))
+                repository = agent.Repository;
+            if (repository != null)
+            {
+                snapshot.ProjectKey = "repository:" + repository;
+                snapshot.ProjectName = repository.Substring(repository.IndexOf('/') + 1);
+            }
+            else if (root != null)
+            {
+                snapshot.ProjectKey = "folder:" + root;
+                snapshot.ProjectName = CodexWorkspace.FolderName(root);
+            }
+            return snapshot;
+        }
+
+        private static string FindSpawningChat(SubagentRun run, Dictionary<string, SubagentRun> runs)
+        {
             string parentId = run.ParentId;
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { run.Id };
             SubagentRun parent;
-            while (visited.Add(parentId))
+            while (parentId != null && visited.Add(parentId))
             {
-                if (!runs.TryGetValue(parentId, out parent) || parent.ParentId == null)
-                {
-                    Guid threadId;
-                    if (Guid.TryParseExact(parentId, "D", out threadId) && threadId != Guid.Empty)
-                    {
-                        snapshot.SpawningChatId = threadId.ToString("D");
-                        snapshot.SpawningChatTitle = chatIndex == null ? null : chatIndex.Title(parentId);
-                    }
-                    break;
-                }
+                if (!runs.TryGetValue(parentId, out parent) || parent.ParentId == null) return parentId;
                 parentId = parent.ParentId;
             }
-            return snapshot;
+            return null;
         }
 
         private static HistoryBin GetBin(Dictionary<DateTime, HistoryBin> bins, DateTime key)

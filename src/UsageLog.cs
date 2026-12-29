@@ -197,11 +197,13 @@ namespace CompactAiUsageBar
         {
             if (history == null || history.Today != now.LocalDateTime.Date)
             {
-                var agents = sessions.Values.Where(session => session.Agent != null)
-                    .GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase)
+                var threads = sessions.Values.GroupBy(session => session.Id, StringComparer.OrdinalIgnoreCase)
                     .Select(group => group.OrderByDescending(session => session.LastEventAt)
-                        .ThenByDescending(session => session.Modified).First().Agent);
-                history = new UsageHistory(now, activity, agents, chatIndex);
+                        .ThenByDescending(session => session.Modified).First()).ToArray();
+                var agents = threads.Where(session => session.Agent != null).Select(session => session.Agent);
+                var workspaces = threads.Where(session => session.Workspace != null)
+                    .ToDictionary(session => session.Id, session => session.Workspace, StringComparer.OrdinalIgnoreCase);
+                history = new UsageHistory(now, activity, agents, chatIndex, workspaces);
             }
             return history;
         }
@@ -307,6 +309,7 @@ namespace CompactAiUsageBar
             private bool hasMetadata;
             private long inheritedThrough;
             public SubagentRun Agent;
+            public CodexWorkspace Workspace;
             public DateTimeOffset LastEventAt;
             public bool Active { get { return turnActive != null; } }
             public DateTime Modified { get { return modified; } }
@@ -336,6 +339,7 @@ namespace CompactAiUsageBar
                         hasMetadata = false;
                         inheritedThrough = 0;
                         Agent = null;
+                        Workspace = null;
                         LastEventAt = default(DateTimeOffset);
                         Subagent = Guardian = false;
                         manual = true;
@@ -566,6 +570,10 @@ namespace CompactAiUsageBar
                 Guardian = source == "guardian_review" || StringValue(Object(payload, "source"), "subagent") == "review";
                 Subagent = !Guardian && (source == "subagent" || spawn != null);
                 manual = !Guardian && !Subagent && (source == null || source == "user");
+                object roots;
+                payload.TryGetValue("runtime_workspace_roots", out roots);
+                Workspace = new CodexWorkspace(StringValue(payload, "cwd"), roots as object[],
+                    StringValue(Object(payload, "git"), "repository_url"));
                 if (!Subagent) return;
 
                 inheritedThrough = Integer(payload, "subagent_history_start_ordinal");
@@ -579,6 +587,7 @@ namespace CompactAiUsageBar
                 Agent = new SubagentRun { Id = Id, Name = taskName ?? role ?? nickname ?? "Unnamed subagent",
                     ParentId = StringValue(spawn, "parent_thread_id") ?? StringValue(payload, "parent_thread_id"),
                     Role = role, Nickname = nickname, Started = started };
+                if (taskName != null) Agent.ReadTaskName(taskName);
             }
 
             private void Notify(TurnSignal signal, DateTimeOffset at, string id)

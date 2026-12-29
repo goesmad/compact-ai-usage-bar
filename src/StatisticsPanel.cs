@@ -40,6 +40,8 @@ namespace CompactAiUsageBar
         private readonly Label agentTitle;
         private readonly Label prefixLabel;
         private readonly TextBox prefix;
+        private readonly Label groupingLabel;
+        private readonly ComboBox groupingPicker;
         private readonly DataGridView agents;
         private readonly Label emptyAgents;
         private readonly Label runLabel;
@@ -52,7 +54,7 @@ namespace CompactAiUsageBar
         private readonly SubagentRatings ratings;
         private readonly Pager agentPager;
         private readonly Pager toolPager;
-        private SubagentUsage[][] agentGroups = new SubagentUsage[0][];
+        private AgentGroup[] agentGroups = new AgentGroup[0];
         private KeyValuePair<string, long>[] toolCalls = new KeyValuePair<string, long>[0];
         private int agentPage;
         private int agentPageSize = 1;
@@ -104,14 +106,19 @@ namespace CompactAiUsageBar
             tools = new Panel { AccessibleName = "MCP calls by app or server" };
             tools.Paint += (sender, args) => DrawTools(args.Graphics);
             agentTitle = NewLabel("Subagents", medium);
-            prefixLabel = NewLabel("Name prefix", small);
+            prefixLabel = NewLabel("Prefix", small);
             prefix = new TextBox { BackColor = Raised, ForeColor = TextInk, BorderStyle = BorderStyle.FixedSingle,
-                AccessibleName = "Filter subagents by name prefix" };
+                AccessibleName = "Filter subagents by agent, role, skill, project, or folder prefix" };
             prefix.TextChanged += (sender, args) =>
             {
                 agentPage = 0;
                 UpdateAgents();
             };
+            groupingLabel = NewLabel("Group by", small);
+            groupingPicker = CreatePicker("Group subagents by");
+            groupingPicker.Items.AddRange(new[] { "Role / skill", "Agent name", "Project", "Workspace folder" });
+            groupingPicker.SelectedIndex = (int)AgentGrouping.RoleAndSkill;
+            groupingPicker.SelectedIndexChanged += (sender, args) => UpdateAgents(true);
             agents = CreateAgentGrid();
             emptyAgents = NewLabel("", small);
             emptyAgents.ForeColor = Muted;
@@ -143,7 +150,7 @@ namespace CompactAiUsageBar
                 toolPager.Update(toolPage, toolPageSize, toolCalls.Length);
                 tools.Invalidate();
             });
-            content.Controls.AddRange(new Control[] { charts, agentTitle, prefixLabel, prefix, agents, emptyAgents,
+            content.Controls.AddRange(new Control[] { charts, agentTitle, groupingLabel, groupingPicker, prefixLabel, prefix, agents, emptyAgents,
                 agentPager, runLabel, runPicker, ratingLabel, ratingPicker, runDetails, chatOrigin, openChat, tools, toolPager });
             Controls.Add(content);
             ClientSize = new Size(Px(DashboardWidth), Px(DashboardHeight));
@@ -151,7 +158,10 @@ namespace CompactAiUsageBar
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
-        public bool PickerOpen { get { return runPicker.DroppedDown || ratingPicker.DroppedDown; } }
+        public bool PickerOpen
+        {
+            get { return runPicker.DroppedDown || ratingPicker.DroppedDown || groupingPicker.DroppedDown; }
+        }
 
         public void SetHistory(UsageHistory data)
         {
@@ -283,7 +293,7 @@ namespace CompactAiUsageBar
             int previousPageSize = agentPageSize;
             LayoutDashboard();
             if (series != null && previousPageSize != agentPageSize)
-                ShowAgentPage(SelectedAgentName(), SelectedRunId());
+                ShowAgentPage(SelectedGroupKey(), SelectedRunId());
         }
 
         private void LayoutDashboard()
@@ -329,11 +339,14 @@ namespace CompactAiUsageBar
             agentPageSize = Math.Max(1, roomForRows / agents.RowTemplate.Height);
             agentPage = Math.Min(agentPage, LastPage(agentPageSize, agentGroups.Length));
             bool paged = agentGroups.Length > agentPageSize;
-            int filterWidth = Math.Min(Px(142), agentWidth / 4);
+            int filterWidth = Math.Min(Px(136), agentWidth / 5);
             int filterX = side + agentWidth - filterWidth;
-            int pagerX = filterX - Px(82) - (paged ? Px(136) : 0);
+            int groupX = filterX - Px(174);
+            int pagerX = groupX - Px(61) - (paged ? Px(136) : 0);
             prefix.SetBounds(filterX, lowerY + Px(4), filterWidth, Px(26));
-            prefixLabel.SetBounds(filterX - Px(77), lowerY, Px(73), Px(32));
+            prefixLabel.SetBounds(filterX - Px(43), lowerY, Px(40), Px(32));
+            groupingPicker.SetBounds(groupX, lowerY + Px(4), Px(122), Px(26));
+            groupingLabel.SetBounds(groupX - Px(57), lowerY, Px(56), Px(32));
             agentTitle.SetBounds(side, lowerY, Math.Max(0, pagerX - side), Px(32));
             agentPager.SetBounds(pagerX, lowerY + Px(1), Px(126), Px(28));
             agentPager.Update(agentPage, agentPageSize, agentGroups.Length);
@@ -435,31 +448,76 @@ namespace CompactAiUsageBar
             return name != null && name.Replace('_', '-').StartsWith(query, StringComparison.OrdinalIgnoreCase);
         }
 
-        private string SelectedAgentName()
+        private enum AgentGrouping { RoleAndSkill, AgentName, Project, WorkspaceFolder }
+
+        private sealed class AgentGroup
         {
-            var row = agents.CurrentRow;
-            return row == null ? null : (string)row.Cells[0].Value;
+            public string Key;
+            public string Title;
+            public SubagentUsage[] Runs;
         }
 
-        private void UpdateAgents()
+        private string SelectedGroupKey()
+        {
+            var row = agents.CurrentRow;
+            return row == null ? null : row.Cells[0].Tag as string;
+        }
+
+        private static KeyValuePair<string, string> GroupIdentity(SubagentRun run, AgentGrouping grouping)
+        {
+            switch (grouping)
+            {
+                case AgentGrouping.AgentName:
+                    string name = run.StableName ?? run.Name;
+                    return new KeyValuePair<string, string>("name:" + name, name);
+                case AgentGrouping.Project:
+                    return new KeyValuePair<string, string>(run.ProjectKey ?? "", run.ProjectName ?? "Project unrecorded");
+                case AgentGrouping.WorkspaceFolder:
+                    return new KeyValuePair<string, string>(run.WorkspaceKey ?? "", run.WorkspaceFolder ?? "Folder unrecorded");
+                default:
+                    string role = run.Role;
+                    if (role == null) return new KeyValuePair<string, string>("", "Role unrecorded");
+                    string label = role.Replace('_', ' ') + (run.Skill == null ? "" : "  ·  " + run.Skill.Replace('_', ' '));
+                    return new KeyValuePair<string, string>(role + "|" + run.Skill, label);
+            }
+        }
+
+        private void UpdateAgents(bool groupingChanged = false)
         {
             if (series == null) return;
             string query = prefix.Text.Trim().Replace('_', '-');
-            string selectedName = SelectedAgentName();
+            string selectedKey = SelectedGroupKey();
             string selectedRun = SelectedRunId();
+            var grouping = (AgentGrouping)groupingPicker.SelectedIndex;
+            agents.Columns[0].HeaderText = groupingPicker.Text;
             agentGroups = series.Subagents.Where(entry => query.Length == 0 ||
                     StartsWithPrefix(entry.Run.Name, query) || StartsWithPrefix(entry.Run.Role, query) ||
-                    StartsWithPrefix(entry.Run.Nickname, query))
-                .GroupBy(entry => entry.Run.Name, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.OrderByDescending(entry => entry.Run.Started).ToArray())
-                .OrderByDescending(group => group.Length).ThenByDescending(group => group.Sum(entry => entry.Tokens))
-                .ThenBy(group => group[0].Run.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+                    StartsWithPrefix(entry.Run.Skill, query) || StartsWithPrefix(entry.Run.Nickname, query) ||
+                    StartsWithPrefix(entry.Run.ProjectTag, query) || StartsWithPrefix(entry.Run.ProjectName, query) ||
+                    StartsWithPrefix(entry.Run.WorkspaceFolder, query) ||
+                    StartsWithPrefix(CodexWorkspace.FolderName(entry.Run.WorkspaceKey), query))
+                .Select(entry => new { Usage = entry, Identity = GroupIdentity(entry.Run, grouping) })
+                .GroupBy(entry => entry.Identity.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(group => new AgentGroup { Key = group.Key, Title = group.First().Identity.Value,
+                    Runs = group.Select(entry => entry.Usage).OrderByDescending(entry => entry.Run.Started).ToArray() })
+                .OrderByDescending(group => group.Runs.Length).ThenByDescending(group => group.Runs.Sum(entry => entry.Tokens))
+                .ThenBy(group => group.Title, StringComparer.OrdinalIgnoreCase).ToArray();
             UpdateAgentTitle();
+            if (groupingChanged) agentPage = 0;
             LayoutDashboard();
-            ShowAgentPage(selectedName, selectedRun);
+            if (groupingChanged && selectedRun != null)
+            {
+                int index = Array.FindIndex(agentGroups, group => group.Runs.Any(entry => entry.Run.Id == selectedRun));
+                if (index >= 0)
+                {
+                    agentPage = index / agentPageSize;
+                    selectedKey = agentGroups[index].Key;
+                }
+            }
+            ShowAgentPage(selectedKey, selectedRun);
         }
 
-        private void ShowAgentPage(string selectedName, string selectedRun)
+        private void ShowAgentPage(string selectedKey, string selectedRun)
         {
             updatingAgents = true;
             agents.SuspendLayout();
@@ -468,16 +526,17 @@ namespace CompactAiUsageBar
                 agents.Rows.Clear();
                 foreach (var group in agentGroups.Skip(agentPage * agentPageSize).Take(agentPageSize))
                 {
-                    string name = group[0].Run.Name;
-                    long tokens = group.Sum(entry => entry.Tokens);
-                    int index = agents.Rows.Add(name, group.Length, group.Count(entry => entry.Run.Completed),
-                        Overlay.Compact(tokens), EffortSummary(group), HelpfulSummary(group));
+                    var runs = group.Runs;
+                    long tokens = runs.Sum(entry => entry.Tokens);
+                    int index = agents.Rows.Add(group.Title, runs.Length, runs.Count(entry => entry.Run.Completed),
+                        Overlay.Compact(tokens), EffortSummary(runs), HelpfulSummary(runs));
                     var row = agents.Rows[index];
-                    row.Tag = group;
-                    row.Cells[0].ToolTipText = name;
+                    row.Tag = runs;
+                    row.Cells[0].Tag = group.Key;
+                    row.Cells[0].ToolTipText = group.Title;
                     row.Cells[3].ToolTipText = tokens.ToString("N0", CultureInfo.CurrentCulture);
                     row.Cells[4].ToolTipText = (string)row.Cells[4].Value;
-                    if (String.Equals(name, selectedName, StringComparison.OrdinalIgnoreCase)) agents.CurrentCell = row.Cells[0];
+                    if (String.Equals(group.Key, selectedKey, StringComparison.OrdinalIgnoreCase)) agents.CurrentCell = row.Cells[0];
                 }
                 bool hasAgents = agentGroups.Length > 0;
                 if (hasAgents && agents.CurrentRow == null) agents.CurrentCell = agents.Rows[0].Cells[0];
@@ -497,7 +556,7 @@ namespace CompactAiUsageBar
 
         private void UpdateAgentTitle()
         {
-            var visible = agentGroups.SelectMany(group => group).ToArray();
+            var visible = agentGroups.SelectMany(group => group.Runs).ToArray();
             var votes = visible.Select(entry => ratings.Get(entry.Run.Id)).ToArray();
             int rated = votes.Count(rating => rating.HasValue);
             string title = "Subagents";
@@ -611,9 +670,9 @@ namespace CompactAiUsageBar
 
             public override string ToString()
             {
-                string label = Usage.Run.SpawningChatTitle ?? Usage.Run.Nickname;
-                return Usage.Run.Started.LocalDateTime.ToString("MMM d, HH:mm:ss", CultureInfo.CurrentCulture) +
-                    (label == null ? "" : "  ·  " + label);
+                var run = Usage.Run;
+                return run.Started.LocalDateTime.ToString("MMM d, HH:mm:ss", CultureInfo.CurrentCulture) +
+                    "  ·  " + run.Name + (run.SpawningChatTitle == null ? "" : "  ·  " + run.SpawningChatTitle);
             }
         }
 
@@ -799,6 +858,7 @@ namespace CompactAiUsageBar
         {
             if (runPicker.DroppedDown) runPicker.DroppedDown = false;
             if (ratingPicker.DroppedDown) ratingPicker.DroppedDown = false;
+            if (groupingPicker.DroppedDown) groupingPicker.DroppedDown = false;
             Hide();
         }
 
