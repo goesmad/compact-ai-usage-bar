@@ -104,6 +104,7 @@ namespace CompactAiUsageBar
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
         private readonly NotifyIcon tray = new NotifyIcon();
+        private readonly Icon trayIcon;
         private readonly System.Windows.Forms.Timer edgeTimer = new System.Windows.Forms.Timer { Interval = 500 };
         private readonly System.Windows.Forms.Timer hoverTimer = new System.Windows.Forms.Timer { Interval = 90 };
         private readonly System.Windows.Forms.Timer activityTimer = new System.Windows.Forms.Timer { Interval = 350 };
@@ -166,7 +167,8 @@ namespace CompactAiUsageBar
             PopulateMenu(menu, false);
             ContextMenuStrip = menu;
 
-            tray.Icon = Icon;
+            trayIcon = LoadTrayIcon();
+            tray.Icon = trayIcon ?? Icon;
             tray.Text = Text;
             PopulateMenu(trayMenu, true);
             tray.ContextMenuStrip = trayMenu;
@@ -910,6 +912,7 @@ namespace CompactAiUsageBar
                 turnSounds.Dispose();
                 if (statistics != null) statistics.Dispose();
                 tray.Dispose();
+                if (trayIcon != null) trayIcon.Dispose();
                 trayMenu.Dispose();
                 menu.Dispose();
                 label.Dispose();
