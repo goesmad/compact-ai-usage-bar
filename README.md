@@ -82,4 +82,4 @@ The script saves only the two quota percentages and reset timestamps under `%LOC
 
 ## App icon
 
-The rounded GM icon uses white Montserrat Bold lettering. [ICO](assets/gm.ico) · [PNG](assets/gm.png)
+The rounded icon pairs white Montserrat Bold GM lettering with a small pink AI label. [ICO](assets/gm.ico) · [PNG](assets/gm.png)
